@@ -1,6 +1,10 @@
 //! Helpers shared by the unit tests.
 
-use crate::{Anchor, Path, Point, Rect, Side, Vec2, path::direction};
+use crate::path::direction;
+use crate::{
+    Anchor, Block, BlockOf, Diagram, Endpoint, Orientation, Path, Point, Port, PortRefOf, Rect,
+    Route, Side, Vec2, Wire, WireOf,
+};
 
 /// Deterministic xorshift generator.
 pub(crate) struct Rng(u64);
@@ -75,4 +79,102 @@ pub(crate) fn assert_path(path: &Path, source: Anchor, target: Anchor) {
     let n = points.len();
     assert_eq!(direction(points[0], points[1]), Some(source.side));
     assert_eq!(direction(points[n - 1], points[n - 2]), Some(target.side));
+}
+
+/// Diagram with uniform blocks: two inputs and an output, and an input at the
+/// bottom.
+#[derive(Default)]
+pub(crate) struct TestDiagram {
+    pub(crate) blocks: Vec<TestBlock>,
+    pub(crate) wires: Vec<TestWire>,
+}
+
+pub(crate) struct TestBlock {
+    pub(crate) id: u32,
+    pub(crate) name: String,
+    pub(crate) rect: Rect,
+    pub(crate) orientation: Orientation,
+}
+
+pub(crate) struct TestWire {
+    pub(crate) id: u32,
+    pub(crate) source: Endpoint<u32, &'static str>,
+    pub(crate) target: Endpoint<u32, &'static str>,
+    pub(crate) bends: Vec<Point>,
+}
+
+impl TestDiagram {
+    /// Adds a block of 40 by 20 that faces right.
+    pub(crate) fn block(&mut self, x: f32, y: f32) -> u32 {
+        let id = self.blocks.len() as u32;
+        self.blocks.push(TestBlock {
+            id,
+            name: format!("Block {id}"),
+            rect: rect(x, y, 40.0, 20.0),
+            orientation: Orientation::Right,
+        });
+        id
+    }
+
+    /// Adds an automatic wire from the output of a block to the middle input of
+    /// another.
+    pub(crate) fn wire(&mut self, source: u32, target: u32) -> u32 {
+        let id = self.wires.iter().map(|w| w.id + 1).max().unwrap_or(0);
+        self.wires.push(TestWire {
+            id,
+            source: Endpoint::new(source, "out"),
+            target: Endpoint::new(target, "in"),
+            bends: vec![],
+        });
+        id
+    }
+
+    /// Moves the block with the id `id`.
+    pub(crate) fn move_block(&mut self, id: u32, step: Vec2) {
+        let block = self.blocks.iter_mut().find(|b| b.id == id).unwrap();
+        block.rect = Rect::from_min_size(block.rect.min() + step, block.rect.size());
+    }
+
+    pub(crate) fn random(rng: &mut Rng, blocks: usize, wires: usize) -> Self {
+        let mut diagram = Self::default();
+        for _ in 0..blocks {
+            let at = rng.point(60);
+            let id = diagram.block(at.x, at.y);
+            diagram.blocks[id as usize].orientation = Orientation::ALL[rng.below(4)];
+        }
+        for _ in 0..wires {
+            let id = diagram.wire(rng.below(blocks) as u32, rng.below(blocks) as u32);
+            diagram.wires[id as usize].target.port = ["in", "low", "trim"][rng.below(3)];
+        }
+        diagram
+    }
+}
+
+impl Diagram for TestDiagram {
+    type BlockId = u32;
+    type PortId = &'static str;
+    type WireId = u32;
+    type PortType = ();
+
+    fn blocks(&self) -> impl Iterator<Item = BlockOf<'_, Self>> {
+        self.blocks.iter().map(|b| {
+            let ports = [
+                Port::input("in", "in", 0.5, ()),
+                Port::input("low", "low", 0.75, ()),
+                Port::input("trim", "trim", 0.5, ()).on_side(Side::Bottom),
+                Port::output("out", "out", 0.5, ()),
+            ];
+            Block::new(b.id, &b.name, b.rect, b.orientation, ports)
+        })
+    }
+
+    fn wires(&self) -> impl Iterator<Item = WireOf<'_, Self>> {
+        self.wires
+            .iter()
+            .map(|w| Wire::new(w.id, w.source, w.target, Route::from_bends(&w.bends)))
+    }
+
+    fn can_connect(&self, _: PortRefOf<'_, Self>, _: PortRefOf<'_, Self>, _: Option<&u32>) -> bool {
+        true
+    }
 }

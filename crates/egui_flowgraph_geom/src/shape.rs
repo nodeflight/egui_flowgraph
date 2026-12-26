@@ -166,6 +166,10 @@ impl Rect {
         Self::from_corners(self.min + margin * -1.0, self.max + margin)
     }
 
+    pub(crate) const fn is_finite(&self) -> bool {
+        self.min.is_finite() && self.max.is_finite()
+    }
+
     /// Returns the point on `side` at the fraction `offset` of its length.
     ///
     /// The offset runs from top to bottom on vertical sides and from left to
