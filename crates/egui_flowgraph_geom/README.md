@@ -10,7 +10,8 @@ it without a GUI library. The editor widget for egui is in the crate
 - **Model:** the trait `Diagram` lists blocks and wires of the application. The
   crate keeps no copy of them.
 - **Routing:** `SimpleRouter` picks the best of a few orthogonal shapes per wire.
-  The trait `Router` replaces it. Bends that the user placed stay where they are.
+  The trait `Router` replaces it. Bends that the user placed stay where they are,
+  until a moved block makes them obsolete.
 - **Route cache:** while a block moves, only the wires that it affects are routed
   again.
 - **SVG export** with block symbols and wire styles of the application.

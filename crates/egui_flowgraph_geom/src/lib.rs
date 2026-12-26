@@ -28,6 +28,8 @@
 //! - [`Scene::set_rect`], [`Scene::set_route`] and [`Scene::take_wire`] change
 //!   the listing of one frame, to preview an edit before the application applies
 //!   it.
+//! - [`Scene::simplified_routes`] finds the bends that a moved block makes
+//!   obsolete, and returns the [`RouteChange`] of each wire.
 //! - [`render_svg`] exports the diagram, with an [`SvgStyle`] for symbols and
 //!   wire styles of the application.
 //! - [`Diagram::can_connect`] decides which ports connect.
@@ -131,6 +133,7 @@ mod router;
 mod routes;
 mod scene;
 mod shape;
+mod simplify;
 mod snap;
 mod svg;
 #[cfg(test)]
@@ -148,6 +151,7 @@ pub use router::{DEFAULT_STUB, RouteRequest, Router, SimpleRouter};
 pub use routes::Routes;
 pub use scene::{Anchor, Connection, EndpointError, PortRef, Scene};
 pub use shape::{Corner, Point, Rect, Vec2};
+pub use simplify::RouteChange;
 pub use snap::{Guide, Snap, Snapping};
 pub use svg::{BlockBody, DefaultStyle, SvgStyle, WireStyle, escape_xml, render_svg};
 
