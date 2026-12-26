@@ -53,5 +53,6 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
 - Preview of edits through `Scene::set_rect`, `Scene::set_route` and
   `Scene::take_wire`.
 - Removal of obsolete bends through `Scene::simplified_routes`.
-- SVG export through `render_svg`, with symbols and wire styles from `SvgStyle`.
+- SVG export through `render_svg`, with symbols, wire styles, wire decorations,
+  an overlay such as a legend, and a background from `SvgStyle`.
 - Feature `serde` for the types that an application stores with its model.

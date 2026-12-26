@@ -4,14 +4,18 @@ use std::borrow::Cow;
 use std::fmt::Write;
 
 use crate::{
-    Anchor, Block, BlockOf, Diagram, PORT_MARK_LENGTH, Point, Rect, Router, Routes, Scene, Side,
-    Stroke, Trunks, Vec2, WireOf,
+    Anchor, Block, BlockOf, Diagram, PORT_MARK_LENGTH, Path, Point, Rect, Router, Routes, Scene,
+    Side, Stroke, Trunks, Vec2, WireOf,
 };
 
 /// Appearance of the diagram `D` in the SVG export.
 ///
 /// Every method has a default, so an implementation contains only what differs.
 /// [`DefaultStyle`] changes nothing.
+///
+/// [`render_svg`] draws in this order: the background, the blocks with their
+/// port names, the marks of open ports, the wires, the junction dots, the
+/// arrowheads, the decorations of the wires, and the overlay.
 ///
 /// # Example
 ///
@@ -50,6 +54,35 @@ pub trait SvgStyle<D: Diagram> {
     fn font_size(&self) -> f32 {
         DEFAULT_FONT_SIZE
     }
+
+    /// Returns elements to draw on a wire, such as a label; `None` adds
+    /// nothing.
+    ///
+    /// Called once for each wire with a path, including a wire that other wires
+    /// cover completely. All decorations are drawn after all wires and
+    /// arrowheads.
+    fn decorate_wire(&self, wire: &WireOf<'_, D>, path: &Path) -> Option<SvgElements> {
+        let _ = (wire, path);
+        None
+    }
+
+    /// Returns elements to draw on top of the diagram, such as a legend or
+    /// texts beside blocks; `None` adds nothing.
+    ///
+    /// `content` is the rectangle around everything drawn so far, decorations
+    /// included and margin excluded. It does not include drawings of
+    /// [`BlockBody::Custom`] beyond their block. It is `Rect::default()` if
+    /// nothing is drawn.
+    fn overlay(&self, scene: &Scene<'_, D>, content: Rect) -> Option<SvgElements> {
+        let _ = (scene, content);
+        None
+    }
+
+    /// Returns the SVG colour of the background, which fills the whole image,
+    /// margin included; `None` leaves the image transparent.
+    fn background(&self) -> Option<Cow<'static, str>> {
+        None
+    }
 }
 
 const DEFAULT_FONT_SIZE: f32 = 12.0;
@@ -59,6 +92,20 @@ const DEFAULT_FONT_SIZE: f32 = 12.0;
 pub struct DefaultStyle;
 
 impl<D: Diagram> SvgStyle<D> for DefaultStyle {}
+
+/// SVG elements with the area that they cover.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SvgElements {
+    /// SVG elements in canvas coordinates. An empty string adds nothing.
+    ///
+    /// The text is inserted without escaping or validation. The caller escapes
+    /// names in it, for example with [`escape_xml`].
+    pub elements: String,
+    /// Rectangle in canvas coordinates that the view of the document includes,
+    /// also if `elements` is empty. A rectangle that is not finite does not
+    /// affect the view.
+    pub bounds: Rect,
+}
 
 /// Drawing of a block.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -72,7 +119,8 @@ pub enum BlockBody {
     ///
     /// The text is inserted without escaping or validation. The caller escapes
     /// names in it, for example with [`escape_xml`]. Drawings beyond the
-    /// rectangle of the block may be cut off at the edge of the image.
+    /// rectangle of the block may be cut off at the edge of the image;
+    /// [`SvgStyle::overlay`] can extend the view to include them.
     Custom(String),
 }
 
@@ -104,6 +152,11 @@ impl Default for WireStyle {
 /// [`Block::shows_port_names`](crate::Block::shows_port_names), and the wires
 /// with arrowheads at the inputs and dots at the junctions. An open arrowhead
 /// marks each port without a wire, see [`PortRef::mark`](crate::PortRef::mark).
+///
+/// `style` can add decorations of wires, an overlay and a background. The
+/// background comes first, then blocks with port names, marks, wires, junction
+/// dots, arrowheads, the decorations of all wires in the order of
+/// [`Routes::iter`], and the overlay.
 ///
 /// Equal input gives equal output, with one element per line, so exports of two
 /// versions of a diagram can be compared as text. Blocks and wires without
@@ -164,7 +217,16 @@ pub fn render_svg<D: Diagram>(
     for (i, path) in routes.iter() {
         canvas.arrowhead(path.target(), &style.wire(&scene.wires()[i]).color);
     }
-    canvas.finish()
+    for (i, path) in routes.iter() {
+        if let Some(decoration) = style.decorate_wire(&scene.wires()[i], path) {
+            canvas.elements(&decoration);
+        }
+    }
+    let content = canvas.bounds.unwrap_or_default();
+    if let Some(overlay) = style.overlay(scene, content) {
+        canvas.elements(&overlay);
+    }
+    canvas.finish(style.background().as_deref())
 }
 
 /// Replaces characters that have a meaning in XML, for use in text and in
@@ -221,6 +283,17 @@ impl Canvas {
     fn line(&mut self, element: &str) {
         self.body.push_str(element);
         self.body.push('\n');
+    }
+
+    fn elements(&mut self, elements: &SvgElements) {
+        let bounds = elements.bounds;
+        if bounds.is_finite() {
+            self.include(bounds.min());
+            self.include(bounds.max());
+        }
+        if !elements.elements.is_empty() {
+            self.line(&elements.elements);
+        }
     }
 
     fn rectangle<B, P, T>(&mut self, block: &Block<'_, B, P, T>) {
@@ -391,7 +464,7 @@ impl Canvas {
         ));
     }
 
-    fn finish(self) -> String {
+    fn finish(self, background: Option<&str>) -> String {
         let bounds = self.bounds.unwrap_or_default();
         // The size of a finite rectangle can exceed the range of f32.
         let wide = |p: Point| (f64::from(p.x), f64::from(p.y));
@@ -405,6 +478,13 @@ impl Canvas {
             document,
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x} {y} {width} {height}" width="{width}" height="{height}" font-family="sans-serif">"#,
         );
+        if let Some(color) = background {
+            let _ = writeln!(
+                document,
+                r#"<rect x="{x}" y="{y}" width="{width}" height="{height}" fill="{}"/>"#,
+                escape_xml(color),
+            );
+        }
         document.push_str(&self.body);
         document.push_str("</svg>\n");
         document
@@ -565,6 +645,129 @@ mod tests {
         diagram.blocks[1].rect = Rect::from_corners(min, max);
         let huge = svg(&diagram, &DefaultStyle);
         assert!(!huge.contains("inf") && !huge.contains("NaN"), "{huge}");
+    }
+
+    /// Returns an element named `tag` that covers the square from `min` to `max`.
+    fn elements(tag: &str, min: f32, max: f32) -> Option<SvgElements> {
+        Some(SvgElements {
+            elements: format!("<{tag}/>"),
+            bounds: Rect::from_corners(Point::new(min, min), Point::new(max, max)),
+        })
+    }
+
+    #[test]
+    fn decorations_follow_arrowheads_for_every_wire() {
+        struct Style;
+        impl SvgStyle<TestDiagram> for Style {
+            fn decorate_wire(
+                &self,
+                wire: &WireOf<'_, TestDiagram>,
+                path: &Path,
+            ) -> Option<SvgElements> {
+                let target = path.target().position;
+                Some(SvgElements {
+                    elements: format!("<g id=\"w{}\"/>", wire.id),
+                    bounds: Rect::from_corners(target, target),
+                })
+            }
+        }
+        let mut diagram = TestDiagram::default();
+        diagram.block(0.0, 0.0);
+        diagram.block(100.0, 0.0);
+        diagram.wire(0, 1);
+        diagram.wire(0, 1);
+        let svg = svg(&diagram, &Style);
+        assert_eq!(svg.matches("<polyline").count(), 1, "{svg}");
+        assert_eq!(svg.matches("<g id=").count(), 2, "{svg}");
+        let last_arrowhead = svg.rfind("<polygon").unwrap();
+        assert!(last_arrowhead < svg.find("<g id=").unwrap(), "{svg}");
+    }
+
+    #[test]
+    fn overlay_follows_decorations_and_extends_the_view() {
+        struct Style;
+        impl SvgStyle<TestDiagram> for Style {
+            fn decorate_wire(&self, _: &WireOf<'_, TestDiagram>, _: &Path) -> Option<SvgElements> {
+                elements("decoration", -100.0, 0.0)
+            }
+
+            fn overlay(&self, _: &Scene<'_, TestDiagram>, content: Rect) -> Option<SvgElements> {
+                assert_eq!(content.min(), Point::new(-100.0, -100.0));
+                elements("overlay", 0.0, 300.0)
+            }
+        }
+        let mut diagram = TestDiagram::default();
+        diagram.block(0.0, 0.0);
+        diagram.block(100.0, 0.0);
+        diagram.wire(0, 1);
+        let svg = svg(&diagram, &Style);
+        assert!(
+            svg.contains(r#"viewBox="-112 -112 424 424" width="424" height="424""#),
+            "{svg}"
+        );
+        assert!(
+            svg.ends_with("<decoration/>\n<overlay/>\n</svg>\n"),
+            "{svg}"
+        );
+    }
+
+    #[test]
+    fn non_finite_bounds_leave_the_view() {
+        struct Style;
+        impl SvgStyle<TestDiagram> for Style {
+            fn decorate_wire(&self, _: &WireOf<'_, TestDiagram>, _: &Path) -> Option<SvgElements> {
+                elements("decoration", f32::NAN, f32::NAN)
+            }
+
+            fn overlay(&self, _: &Scene<'_, TestDiagram>, _: Rect) -> Option<SvgElements> {
+                elements("overlay", f32::NEG_INFINITY, f32::INFINITY)
+            }
+        }
+        let mut diagram = TestDiagram::default();
+        diagram.block(0.0, 0.0);
+        diagram.block(100.0, 0.0);
+        diagram.wire(0, 1);
+        let plain = svg(&diagram, &DefaultStyle);
+        let svg = svg(&diagram, &Style);
+        assert_eq!(svg.lines().next(), plain.lines().next());
+        assert!(svg.contains("<decoration/>\n<overlay/>"), "{svg}");
+        assert!(!svg.contains("NaN") && !svg.contains("inf"), "{svg}");
+    }
+
+    #[test]
+    fn background_is_first_and_fills_the_view() {
+        struct Style;
+        impl SvgStyle<TestDiagram> for Style {
+            fn background(&self) -> Option<Cow<'static, str>> {
+                Some(r#"a"<b"#.into())
+            }
+        }
+        let mut diagram = TestDiagram::default();
+        diagram.block(0.0, 0.0);
+        let svg = svg(&diagram, &Style);
+        let mut lines = svg.lines();
+        let view = lines.next().unwrap();
+        assert!(view.contains(r#"viewBox="-18 -27.6 76 65.6""#), "{svg}");
+        assert_eq!(
+            lines.next(),
+            Some(r#"<rect x="-18" y="-27.6" width="76" height="65.6" fill="a&quot;&lt;b"/>"#),
+        );
+    }
+
+    #[test]
+    fn overlay_alone_defines_the_view_of_an_empty_diagram() {
+        struct Style;
+        impl SvgStyle<TestDiagram> for Style {
+            fn overlay(&self, _: &Scene<'_, TestDiagram>, content: Rect) -> Option<SvgElements> {
+                assert_eq!(content, Rect::default());
+                elements("overlay", 100.0, 110.0)
+            }
+        }
+        assert_eq!(
+            svg(&TestDiagram::default(), &Style),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"88 88 34 34\" \
+             width=\"34\" height=\"34\" font-family=\"sans-serif\">\n<overlay/>\n</svg>\n"
+        );
     }
 
     #[test]

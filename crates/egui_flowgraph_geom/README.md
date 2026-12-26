@@ -72,8 +72,8 @@ let svg = render_svg(&Scene::new(&Pair), &MazeRouter::default(), &DefaultStyle);
 assert!(svg.contains("Source"));
 ```
 
-The example `svg_export` writes a control loop with a feedback path and custom
-symbols. In a clone of the repository:
+The example `svg_export` writes a control loop with a feedback path, custom
+symbols and a legend. In a clone of the repository:
 
 ```sh
 cargo run -p egui_flowgraph_geom --example svg_export -- control_loop.svg

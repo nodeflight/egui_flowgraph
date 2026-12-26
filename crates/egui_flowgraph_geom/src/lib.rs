@@ -32,8 +32,9 @@
 //!   it.
 //! - [`Scene::simplified_routes`] finds the bends that a moved block makes
 //!   obsolete, and returns the [`RouteChange`] of each wire.
-//! - [`render_svg`] exports the diagram, with an [`SvgStyle`] for symbols and
-//!   wire styles of the application.
+//! - [`render_svg`] exports the diagram, with an [`SvgStyle`] for symbols, wire
+//!   styles, wire decorations, an overlay such as a legend, and a background of
+//!   the application.
 //! - [`Diagram::can_connect`] decides which ports connect.
 //!
 //! The feature `serde` implements `Serialize` and `Deserialize` for the types
@@ -157,7 +158,7 @@ pub use scene::{Anchor, Connection, EndpointError, PORT_MARK_LENGTH, PortRef, Sc
 pub use shape::{Corner, Point, Rect, Vec2};
 pub use simplify::RouteChange;
 pub use snap::{Guide, Snap, Snapping};
-pub use svg::{BlockBody, DefaultStyle, SvgStyle, WireStyle, escape_xml, render_svg};
+pub use svg::{BlockBody, DefaultStyle, SvgElements, SvgStyle, WireStyle, escape_xml, render_svg};
 
 /// Compiles the code of the README.
 #[cfg(doctest)]

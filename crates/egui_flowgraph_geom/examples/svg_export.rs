@@ -166,6 +166,25 @@ impl SvgStyle<Loop> for Style {
             _ => WireStyle::default(),
         }
     }
+
+    /// Legend below the diagram.
+    fn overlay(&self, _: &Scene<'_, Loop>, content: Rect) -> Option<SvgElements> {
+        let (x, y) = (content.min().x, content.max().y + 20.0);
+        Some(SvgElements {
+            elements: format!(
+                concat!(
+                    r##"<path d="M{} {}h30" stroke="#0969da" stroke-width="1.5" stroke-dasharray="6 3"/>"##,
+                    "\n",
+                    r#"<text x="{}" y="{}" font-size="12">feedback</text>"#,
+                ),
+                x,
+                y,
+                x + 38.0,
+                y + 4.0,
+            ),
+            bounds: Rect::from_min_size(Point::new(x, y - 6.0), Vec2::new(94.0, 12.0)),
+        })
+    }
 }
 
 fn main() -> std::io::Result<()> {
