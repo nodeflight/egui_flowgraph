@@ -1,3 +1,7 @@
 target/
 # Holds machine-specific paths for offline builds.
 .cargo/
+# Images of failed snapshot tests.
+**/tests/snapshots/*.new.png
+**/tests/snapshots/*.diff.png
+**/tests/snapshots/*.old.png
