@@ -768,7 +768,7 @@ impl Grid {
     /// Returns the complete points of the cheapest wire. `None` if there is none, or
     /// if the search takes too long.
     fn search(&self, search: &Search<'_>) -> Option<Vec<Point>> {
-        let found = self.find(search)?;
+        let found = self.find(search, self.states() * FAST_VISITS)?;
         debug_assert!(found.visits <= self.states() * MAX_VISITS);
         Some(found.points)
     }
@@ -777,7 +777,8 @@ impl Grid {
         2 * self.right.len()
     }
 
-    fn find(&self, search: &Search<'_>) -> Option<Found> {
+    /// Searches in the exact order of the costs after `fast_visits` visits.
+    fn find(&self, search: &Search<'_>, fast_visits: usize) -> Option<Found> {
         let width = self.xs.len();
         let (start, goal) = (
             self.node_at(search.source.end)?,
@@ -848,19 +849,29 @@ impl Grid {
         }
 
         let mut visits = 0;
-        while let Some((state, total)) = queue.pop() {
-            visits += 1;
-            if visits == states * FAST_VISITS {
+        loop {
+            if visits == fast_visits {
                 queue.sort();
-            } else if visits > states * MAX_VISITS {
-                return None;
+            }
+            let Some((state, total)) = queue.pop() else {
+                break;
+            };
+            visits += 1;
+            // In the exact order, nothing after a complete wire improves it. At the
+            // limit, a wire that was found is good enough.
+            let is_done = matches!(queue, Queue::Sorted(_)) && total >= costs[goal_state];
+            if is_done || visits == states * MAX_VISITS {
+                break;
             }
             let cost = costs[state];
             if total > cost.saturating_add(estimates[state]) {
                 continue;
             }
             if state == goal_state {
-                queue.finish();
+                // Entries of the same list can still improve the wire.
+                if let Queue::Lists(lists) = &mut queue {
+                    lists.is_last = true;
+                }
                 continue;
             }
             let (node, axis) = (state / 2, state % 2);
@@ -1008,14 +1019,6 @@ impl Queue {
                 .remaining()
                 .map(|(state, total)| Reverse((total, state)));
             *self = Self::Sorted(entries.collect());
-        }
-    }
-
-    /// Ends the queue after the entries that can still improve a complete wire.
-    fn finish(&mut self) {
-        match self {
-            Self::Lists(lists) => lists.is_last = true,
-            Self::Sorted(heap) => heap.clear(),
         }
     }
 }
@@ -1825,7 +1828,8 @@ mod tests {
         };
         let search = Search::new(&request, &MazeRouter::default()).unwrap();
         let grid = Grid::new(&search, Scope::Near).unwrap();
-        (grid.find(&search).unwrap().visits, grid.states())
+        let found = grid.find(&search, grid.states() * FAST_VISITS).unwrap();
+        (found.visits, grid.states())
     }
 
     #[test]
@@ -1852,6 +1856,33 @@ mod tests {
                 assert!(states <= limit, "{bends} {step}: {states}");
                 assert!(visits <= states * 11, "{bends} {step}: {visits} {states}");
             }
+        }
+    }
+
+    #[test]
+    fn the_order_can_change_at_every_visit() {
+        let blocks = [rect(60.0, -40.0, 30.0, 60.0), rect(130.0, 10.0, 30.0, 70.0)];
+        let request = RouteRequest {
+            source: anchor(0.0, 0.0, Side::Right),
+            target: anchor(220.0, 33.0, Side::Left),
+            obstacles: &blocks,
+            wires: &[],
+            pending: &[],
+            previous: None,
+        };
+        let search = Search::new(&request, &MazeRouter::default()).unwrap();
+        let grid = Grid::new(&search, Scope::Near).unwrap();
+        let fast = grid.find(&search, usize::MAX).unwrap();
+        for fast_visits in 0..=fast.visits {
+            let found = grid.find(&search, fast_visits).unwrap();
+            assert_eq!(found.points, fast.points, "{fast_visits}");
+            // The rest of the grid does not improve a complete wire.
+            assert!(
+                found.visits <= fast.visits,
+                "{fast_visits}: {} {}",
+                found.visits,
+                fast.visits
+            );
         }
     }
 
