@@ -24,6 +24,8 @@
 //! - [`hit_test`] returns the item at a point, and [`enclosed`] the items inside
 //!   a rectangle.
 //! - [`Snapping`] aligns dragged rectangles with other blocks and a grid.
+//! - [`render_svg`] exports the diagram, with an [`SvgStyle`] for symbols and
+//!   wire styles of the application.
 //! - [`Diagram::can_connect`] decides which ports connect.
 //!
 //! Coordinates are `f32` in units of the application, with `y` growing
@@ -122,6 +124,7 @@ mod routes;
 mod scene;
 mod shape;
 mod snap;
+mod svg;
 #[cfg(test)]
 mod testing;
 
@@ -138,3 +141,4 @@ pub use routes::Routes;
 pub use scene::{Anchor, Connection, EndpointError, PortRef, Scene};
 pub use shape::{Corner, Point, Rect, Vec2};
 pub use snap::{Guide, Snap, Snapping};
+pub use svg::{BlockBody, DefaultStyle, SvgStyle, WireStyle, escape_xml, render_svg};
