@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::fmt::Write;
 
 use crate::{
-    Anchor, Block, BlockOf, Diagram, PORT_MARK_LENGTH, Path, Point, Rect, Router, Routes, Scene,
-    Side, Stroke, Trunks, Vec2, WireOf,
+    Anchor, Block, BlockOf, Diagram, PORT_MARK_LENGTH, Path, Point, PortName, Rect, Router, Routes,
+    Scene, Side, Stroke, TextAlign, TextDirection, TextPlace, Trunks, WireOf,
 };
 
 /// Appearance of the diagram `D` in the SVG export.
@@ -121,6 +121,9 @@ pub enum BlockBody {
     /// names in it, for example with [`escape_xml`]. Drawings beyond the
     /// rectangle of the block may be cut off at the edge of the image;
     /// [`SvgStyle::overlay`] can extend the view to include them.
+    ///
+    /// The export adds the port names. [`svg_port_names`] returns their places,
+    /// so that the drawing can keep clear of them.
     Custom(String),
 }
 
@@ -149,9 +152,10 @@ impl Default for WireStyle {
 ///
 /// The wires are routed by `router` as in [`Routes::update`]. The document
 /// contains the blocks, the port names according to
-/// [`Block::shows_port_names`](crate::Block::shows_port_names), and the wires
-/// with arrowheads at the inputs and dots at the junctions. An open arrowhead
-/// marks each port without a wire, see [`PortRef::mark`](crate::PortRef::mark).
+/// [`Block::shows_port_names`](crate::Block::shows_port_names) at the places from
+/// [`svg_port_names`], and the wires with arrowheads at the inputs and dots at
+/// the junctions. An open arrowhead marks each port without a wire, see
+/// [`PortRef::mark`](crate::PortRef::mark).
 ///
 /// `style` can add decorations of wires, an overlay and a background. The
 /// background comes first, then blocks with port names, marks, wires, junction
@@ -188,16 +192,15 @@ pub fn render_svg<D: Diagram>(
         font,
     };
     for block in scene.blocks().iter().filter(|b| b.rect.is_finite()) {
+        let port_names = svg_port_names(block, font);
         canvas.include(block.rect.min());
         canvas.include(block.rect.max());
         match style.block(block) {
-            BlockBody::Rectangle => canvas.rectangle(block),
+            BlockBody::Rectangle => canvas.rectangle(block, &port_names),
             BlockBody::Custom(elements) => canvas.line(&elements),
         }
-        for port in &block.ports {
-            if block.shows_port_names(port.direction) {
-                canvas.port_name(block.anchor(port), &port.name);
-            }
+        for PortName { port, place } in &port_names {
+            canvas.text(place, &port.name);
         }
     }
 
@@ -227,6 +230,26 @@ pub fn render_svg<D: Diagram>(
         canvas.elements(&overlay);
     }
     canvas.finish(style.background().as_deref())
+}
+
+/// Returns the places of the port names of a block in the SVG export, for a block
+/// name of the height `font_size`.
+///
+/// Calls [`Block::place_port_names`] with the size of port names in the export and
+/// with [`svg_text_width`].
+pub fn svg_port_names<'a, B, P, T>(
+    block: &'a Block<'_, B, P, T>,
+    font_size: f32,
+) -> Vec<PortName<'a, P, T>> {
+    block.place_port_names(font_size * 0.75, svg_text_width)
+}
+
+/// Returns the width of a text at the size `1.0`, as the SVG export assumes it.
+///
+/// The width is an estimate for a common sans-serif font, because the program
+/// that shows the image chooses the font.
+pub fn svg_text_width(text: &str) -> f32 {
+    text.chars().count() as f32 * 0.58
 }
 
 /// Replaces characters that have a meaning in XML, for use in text and in
@@ -262,14 +285,6 @@ struct Canvas {
     font: f32,
 }
 
-/// Horizontal alignment of a text at its position.
-#[derive(Clone, Copy)]
-enum Align {
-    Start,
-    Middle,
-    End,
-}
-
 impl Canvas {
     fn include(&mut self, point: Point) {
         let bounds = self.bounds.unwrap_or(Rect::from_corners(point, point));
@@ -296,7 +311,11 @@ impl Canvas {
         }
     }
 
-    fn rectangle<B, P, T>(&mut self, block: &Block<'_, B, P, T>) {
+    fn rectangle<B, P, T>(
+        &mut self,
+        block: &Block<'_, B, P, T>,
+        port_names: &[PortName<'_, P, T>],
+    ) {
         let (rect, name) = (block.rect, &*block.name);
         let (min, size) = (rect.min(), rect.size());
         self.line(&format!(
@@ -307,14 +326,19 @@ impl Canvas {
             number(size.y),
         ));
         let center = rect.center();
-        let ports = block.ports.iter();
-        let mut port_names = ports
-            .filter(|port| block.shows_port_names(port.direction))
-            .map(|port| self.port_name_place(block.anchor(port), &port.name).0);
-        let place = text_place(center, Align::Middle, self.font, name);
-        let fits = place.size().x <= size.x
-            && place.size().y <= size.y
-            && !port_names.any(|other| place.overlaps(&other));
+        let mut place = TextPlace {
+            position: center,
+            align: TextAlign::Middle,
+            direction: TextDirection::Level,
+            size: self.font,
+            width: svg_text_width(name) * self.font,
+        };
+        let covered = place.rect();
+        let fits = covered.size().x <= size.x
+            && covered.size().y <= size.y
+            && !port_names
+                .iter()
+                .any(|other| covered.overlaps(&other.place.rect()));
         // Beyond the marks of ports.
         let distance = |side| {
             let marks = if block.has_port_on(side) {
@@ -324,63 +348,39 @@ impl Canvas {
             };
             self.font * (0.8 + marks)
         };
-        let y = if fits {
+        place.position.y = if fits {
             center.y
         } else if block.has_port_on(Side::Bottom) && !block.has_port_on(Side::Top) {
             rect.min().y - distance(Side::Top)
         } else {
             rect.max().y + distance(Side::Bottom)
         };
-        self.text(Point::new(center.x, y), Align::Middle, self.font, name);
+        self.text(&place, name);
     }
 
-    fn port_name(&mut self, anchor: Anchor, name: &str) {
-        let (_, position, align, size) = self.port_name_place(anchor, name);
-        self.text(position, align, size, name);
-    }
-
-    /// Returns the rectangle of a port name, and the arguments of
-    /// [`text`](Canvas::text) that draw it there.
-    fn port_name_place(&self, anchor: Anchor, name: &str) -> (Rect, Point, Align, f32) {
-        let size = self.font * 0.75;
-        let align = match anchor.side {
-            Side::Left => Align::Start,
-            Side::Right => Align::End,
-            Side::Top | Side::Bottom => Align::Middle,
-        };
-        let inset = match anchor.side {
-            Side::Left | Side::Right => size * 0.4,
-            Side::Top | Side::Bottom => size * 0.7,
-        };
-        let position = anchor.position + anchor.normal() * -inset;
-        (
-            text_place(position, align, size, name),
-            position,
-            align,
-            size,
-        )
-    }
-
-    /// Draws a text that is vertically centred on `position`.
-    fn text(&mut self, position: Point, align: Align, size: f32, text: &str) {
+    fn text(&mut self, place: &TextPlace, text: &str) {
         if text.is_empty() {
             return;
         }
-        let place = text_place(position, align, size, text);
-        self.include(place.min());
-        self.include(place.max());
-        let anchor = match align {
-            Align::Start => "start",
-            Align::Middle => "middle",
-            Align::End => "end",
+        let covered = place.rect();
+        self.include(covered.min());
+        self.include(covered.max());
+        let anchor = match place.align {
+            TextAlign::Start => "start",
+            TextAlign::Middle => "middle",
+            TextAlign::End => "end",
+        };
+        let (x, y) = (number(place.position.x), number(place.position.y));
+        let transform = match place.direction {
+            TextDirection::Level => String::new(),
+            TextDirection::Upright => format!(r#" transform="rotate(-90 {x} {y})""#),
         };
         // Renderers differ in their support of `dominant-baseline`.
-        let baseline = position.y + size * 0.35;
+        let baseline = place.position.y + place.size * 0.35;
         self.line(&format!(
-            r#"<text x="{}" y="{}" font-size="{}" text-anchor="{anchor}">{}</text>"#,
-            number(position.x),
+            r#"<text x="{x}" y="{}" font-size="{}" text-anchor="{anchor}"{transform}>{}</text>"#,
             number(baseline),
-            number(size),
+            number(place.size),
             escape_xml(text),
         ));
     }
@@ -494,19 +494,6 @@ impl Canvas {
     }
 }
 
-/// Returns the rectangle of a text that is vertically centred on `position`. The
-/// width is an estimate for a common sans-serif font.
-fn text_place(position: Point, align: Align, size: f32, text: &str) -> Rect {
-    let width = text.chars().count() as f32 * size * 0.58;
-    let left = match align {
-        Align::Start => 0.0,
-        Align::Middle => width * 0.5,
-        Align::End => width,
-    };
-    let min = Point::new(position.x - left, position.y - size * 0.5);
-    Rect::from_min_size(min, Vec2::new(width, size))
-}
-
 /// Formats a number with up to two decimals. Values that are not finite, which
 /// SVG cannot express, become zero.
 fn number(value: impl Into<f64>) -> String {
@@ -524,8 +511,8 @@ fn number(value: impl Into<f64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SimpleRouter;
     use crate::testing::{Rng, TestDiagram};
+    use crate::{Orientation, Port, SimpleRouter};
 
     fn svg(diagram: &TestDiagram, style: &impl SvgStyle<TestDiagram>) -> String {
         render_svg(&Scene::new(diagram), &SimpleRouter::default(), style)
@@ -541,14 +528,14 @@ mod tests {
         let expected = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-18 -27.6 176 65.6" width="176" height="65.6" font-family="sans-serif">
 <rect x="0" y="0" width="40" height="20" fill="white" stroke="black" stroke-width="1.5"/>
 <text x="20" y="-5.4" font-size="12" text-anchor="middle">Block 0</text>
-<text x="3.6" y="13.15" font-size="9" text-anchor="start">in</text>
-<text x="3.6" y="18.15" font-size="9" text-anchor="start">low</text>
-<text x="20" y="16.85" font-size="9" text-anchor="middle">trim</text>
+<text x="1.8" y="11.57" font-size="4.5" text-anchor="start">in</text>
+<text x="1.8" y="16.58" font-size="4.5" text-anchor="start">low</text>
+<text x="20" y="17.26" font-size="4.5" text-anchor="middle">trim</text>
 <rect x="100" y="0" width="40" height="20" fill="white" stroke="black" stroke-width="1.5"/>
 <text x="120" y="-5.4" font-size="12" text-anchor="middle">Gain</text>
-<text x="103.6" y="13.15" font-size="9" text-anchor="start">in</text>
-<text x="103.6" y="18.15" font-size="9" text-anchor="start">low</text>
-<text x="120" y="16.85" font-size="9" text-anchor="middle">trim</text>
+<text x="101.8" y="11.57" font-size="4.5" text-anchor="start">in</text>
+<text x="101.8" y="16.58" font-size="4.5" text-anchor="start">low</text>
+<text x="120" y="17.26" font-size="4.5" text-anchor="middle">trim</text>
 <path d="M-6 5.8L0 10L-6 14.2" fill="none" stroke="black" stroke-width="1.5"/>
 <path d="M-6 10.8L0 15L-6 19.2" fill="none" stroke="black" stroke-width="1.5"/>
 <path d="M24.2 26L20 20L15.8 26" fill="none" stroke="black" stroke-width="1.5"/>
@@ -559,9 +546,34 @@ mod tests {
 <polygon points="100,10 92.2,6.88 92.2,13.12" fill="black"/>
 </svg>
 "#;
-        // The single output has no name. The names of the blocks do not fit between
-        // the port names, and the bottom has a port.
+        // The single output has no name. The port names have the smallest size,
+        // because the inputs are 5 apart. The names of the blocks do not fit
+        // between them, and the bottom has a port.
         assert_eq!(svg(&diagram, &DefaultStyle), expected);
+    }
+
+    #[test]
+    fn crowded_names_are_upright_and_inside_the_view() {
+        let ports = [0.4, 0.6].map(|at| Port::input(0, "long name", at, ()).on_side(Side::Top));
+        // The names are 46.98 long and leave the block at the bottom.
+        let rect = Rect::from_corners(Point::default(), Point::new(100.0, 30.0));
+        let block = Block::<u8, u8, ()>::new(0, "B", rect, Orientation::Right, ports);
+        let names = svg_port_names(&block, 12.0);
+        let mut canvas = Canvas {
+            body: String::new(),
+            bounds: None,
+            font: 12.0,
+        };
+        for PortName { port, place } in &names {
+            canvas.text(place, &port.name);
+        }
+        let expected = r#"<text x="40" y="6.75" font-size="9" text-anchor="end" transform="rotate(-90 40 3.6)">long name</text>
+<text x="60" y="6.75" font-size="9" text-anchor="end" transform="rotate(-90 60 3.6)">long name</text>
+"#;
+        assert_eq!(canvas.body, expected);
+        let bounds = canvas.bounds.unwrap();
+        assert_eq!(bounds, names[0].place.rect().union(&names[1].place.rect()));
+        assert!((bounds.max().y - 50.58).abs() < 1e-3, "{bounds:?}");
     }
 
     #[test]

@@ -1,10 +1,15 @@
 //! Drawing that the application can replace: block bodies, wire styles and
 //! decorations.
 
+use std::f32::consts::FRAC_PI_2;
+
+use egui::epaint::TextShape;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Stroke, StrokeKind, Visuals, vec2};
 
 use crate::Transform;
-use crate::geom::{Anchor, BlockOf, Diagram, PORT_MARK_LENGTH, Path, Point, Rect, Side, WireOf};
+use crate::geom::{
+    BlockOf, Diagram, PORT_MARK_LENGTH, Path, Point, PortName, Rect, Side, TextDirection, WireOf,
+};
 
 const DEFAULT_FONT_SIZE: f32 = 12.0;
 
@@ -58,7 +63,8 @@ const MIN_TEXT_SIZE: f32 = 3.0;
 /// }
 /// ```
 pub trait Appearance<D: Diagram> {
-    /// Paints a block. Port names are painted on top of it.
+    /// Paints a block. Port names are painted on top of it, at the places in
+    /// [`BlockPainter::port_names`].
     ///
     /// The default is a rectangle with the name of the block.
     fn paint_block(&self, block: &BlockPainter<'_, D>) {
@@ -212,6 +218,10 @@ pub struct BlockPainter<'a, D: Diagram> {
     pub visuals: &'a Visuals,
     /// Height of block names in canvas units.
     pub font_size: f32,
+    /// Port names that the widget paints on top of the block, with their places
+    /// from [`Block::place_port_names`](crate::geom::Block::place_port_names).
+    /// Directions and sizes are the same at every zoom.
+    pub port_names: &'a [PortName<'a, D::PortId, D::PortType>],
 }
 
 impl<D: Diagram> BlockPainter<'_, D> {
@@ -242,17 +252,16 @@ impl<D: Diagram> BlockPainter<'_, D> {
     pub fn paint_default(&self) {
         self.outline();
         let size = self.block.rect.size();
-        let name = text_size(
-            self.painter,
-            &self.transform,
-            self.font_size,
-            &self.block.name,
-        );
+        let font_size = self.font_size;
+        let width = text_width(self.painter, &self.block.name) * font_size;
         let center = self.block.rect.center();
-        let corner = Point::new(center.x - name.x / 2.0, center.y - name.y / 2.0);
-        let place = Rect::from_min_size(corner, crate::geom::Vec2::new(name.x, name.y));
-        let covers_port_name = || self.port_names().any(|other| place.overlaps(&other));
-        if name.x <= size.x && name.y <= size.y && !covers_port_name() {
+        let corner = Point::new(center.x - width / 2.0, center.y - font_size / 2.0);
+        let place = Rect::from_min_size(corner, crate::geom::Vec2::new(width, font_size));
+        let mut port_names = self.port_names.iter();
+        if width <= size.x
+            && font_size <= size.y
+            && !port_names.any(|other| place.overlaps(&other.place.rect()))
+        {
             self.text(
                 center,
                 Align2::CENTER_CENTER,
@@ -264,19 +273,6 @@ impl<D: Diagram> BlockPainter<'_, D> {
         } else {
             self.name_below();
         }
-    }
-
-    /// Returns the rectangles of the drawn port names.
-    fn port_names(&self) -> impl Iterator<Item = Rect> {
-        let ports = self.block.ports.iter();
-        let shown = ports.filter(|port| self.block.shows_port_names(port.direction));
-        shown.map(|port| {
-            let name = PortName::new(self.block.anchor(port), self.font_size);
-            let size = text_size(self.painter, &self.transform, name.size, &port.name);
-            let min = name.align.anchor_size(egui::Pos2::ZERO, size).min;
-            let corner = Point::new(name.position.x + min.x, name.position.y + min.y);
-            Rect::from_min_size(corner, crate::geom::Vec2::new(size.x, size.y))
-        })
     }
 
     /// Returns the distance of the name of the block from `side`, beyond the
@@ -339,36 +335,11 @@ impl<D: Diagram> BlockPainter<'_, D> {
             &self.transform,
             position,
             align,
+            TextDirection::Level,
             size,
             text,
             color,
         );
-    }
-}
-
-/// Placement of the name of a port inside its block.
-pub(crate) struct PortName {
-    /// Canvas position at which `align` applies.
-    pub(crate) position: Point,
-    pub(crate) align: Align2,
-    /// Height in canvas units.
-    pub(crate) size: f32,
-}
-
-impl PortName {
-    /// `font_size` is the height of block names.
-    pub(crate) fn new(anchor: Anchor, font_size: f32) -> Self {
-        let size = font_size * 0.85;
-        Self {
-            position: anchor.position + anchor.normal() * (size * -0.4),
-            align: match anchor.side {
-                Side::Left => Align2::LEFT_CENTER,
-                Side::Right => Align2::RIGHT_CENTER,
-                Side::Top => Align2::CENTER_TOP,
-                Side::Bottom => Align2::CENTER_BOTTOM,
-            },
-            size,
-        }
     }
 }
 
@@ -427,6 +398,7 @@ impl<D: Diagram> WirePainter<'_, D> {
             &self.transform,
             position,
             align,
+            TextDirection::Level,
             size,
             text,
             color,
@@ -446,20 +418,37 @@ fn text_size(painter: &Painter, transform: &Transform, size: f32, text: &str) ->
     galley.size() / transform.scale()
 }
 
+/// Returns the width of a text at the size `1.0`.
+///
+/// The width of a laid out text, relative to its size, varies with the zoom. The
+/// sum of the unrounded glyph widths does not, and needs no layout.
+pub(crate) fn text_width(painter: &Painter, text: &str) -> f32 {
+    let font = FontId::proportional(1.0);
+    painter.fonts_mut(|fonts| text.chars().map(|c| fonts.glyph_width(&font, c)).sum())
+}
+
 /// Lays the text out at its size on the screen, which keeps it sharp at every
-/// zoom.
+/// zoom. `align` applies before an upright text turns about `position`.
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn paint_text(
     painter: &Painter,
     transform: &Transform,
     position: Pos2,
     align: Align2,
+    direction: TextDirection,
     size: f32,
     text: &str,
     color: Color32,
 ) {
     let points = size * transform.scale();
     if points >= MIN_TEXT_SIZE && !text.is_empty() {
-        painter.text(position, align, text, FontId::proportional(points), color);
+        let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(points), color);
+        let corner = align.anchor_size(position, galley.size()).min;
+        let angle = match direction {
+            TextDirection::Level => 0.0,
+            TextDirection::Upright => -FRAC_PI_2,
+        };
+        painter.add(TextShape::new(corner, galley, color).with_angle_and_anchor(angle, align));
     }
 }
 

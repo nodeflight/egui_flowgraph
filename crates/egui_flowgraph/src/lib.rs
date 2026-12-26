@@ -14,7 +14,8 @@
 //! - An [`Event`] reports an action of the user, with the ids of the
 //!   application. The application turns it into a change of its model.
 //! - An [`Appearance`] replaces the drawing of blocks and the style of wires, and
-//!   adds decorations.
+//!   adds decorations. [`BlockPainter::port_names`] tells it where the port names
+//!   stand.
 //! - [`ViewPanel`] and [`ViewControls`] place the buttons for zoom and fit.
 //! - A [`Router`](geom::Router) places the corners of wires.
 //!
@@ -209,7 +210,9 @@
 //! - [`Port::on_side`](geom::Port::on_side) puts a port on the top or bottom.
 //!   Port names appear from two ports in the same direction upwards.
 //!   [`Block::with_port_names`](geom::Block::with_port_names) with
-//!   [`PortNames::All`](geom::PortNames::All) shows them all.
+//!   [`PortNames::All`](geom::PortNames::All) shows them all. Crowded names at the
+//!   top or bottom are upright, and names that still overlap shrink, see
+//!   [`Block::place_port_names`](geom::Block::place_port_names).
 //! - A port without a wire has an open arrowhead that points into the block at an
 //!   input and out of it at an output.
 //! - An event that the application ignores leaves the diagram as it was. An

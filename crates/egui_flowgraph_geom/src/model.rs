@@ -139,7 +139,8 @@ impl<'a, P, T> Port<'a, P, T> {
 
 /// Rule for drawing the names of the ports of a block.
 ///
-/// The widget and the SVG export follow it. The accessible names always contain
+/// The widget and the SVG export follow it. [`Block::place_port_names`] decides
+/// where the names stand and how large they are. The accessible names always contain
 /// the name of the port, because a screen reader has no picture to identify a
 /// port by.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

@@ -2,12 +2,16 @@
 
 mod common;
 
+use std::cell::RefCell;
+
 use egui_flowgraph::egui::{Theme, vec2};
 use egui_flowgraph::geom::{
     Block, BlockOf, Diagram, Direction, Endpoint, Orientation, Point, Port, PortNames, PortRefOf,
-    Rect, Route, Side, Vec2, Wire, WireOf,
+    Rect, Route, Side, TextDirection, TextPlace, Vec2, Wire, WireOf,
 };
-use egui_flowgraph::{Flowgraph, FlowgraphState, ViewPanel};
+use egui_flowgraph::{
+    Appearance, BlockPainter, Flowgraph, FlowgraphState, View, ViewPanel, Viewport,
+};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
@@ -70,7 +74,8 @@ impl Diagram for Ports {
 }
 
 /// A row with one input and one output per orientation, and a row of blocks with
-/// ports at the top and bottom, and on all sides.
+/// ports at the top and bottom, and on all sides. The last blocks of both rows are
+/// too small for level port names, or for port names of the normal size.
 fn ports() -> Ports {
     use Direction::{Input, Output};
     let rect = |x: f32, y: f32, width: f32, height: f32| {
@@ -150,6 +155,20 @@ fn ports() -> Ports {
     for (x, ports) in small {
         blocks.push(("Small", rect(x, 150.0, 60.0, 30.0), right, ports));
     }
+    let crowded: Vec<_> = [0.25, 0.5, 0.75]
+        .into_iter()
+        .enumerate()
+        .map(|(id, offset)| port(id, Input, Side::Top, offset))
+        .chain([
+            port(3, Output, Side::Bottom, 0.35),
+            port(4, Output, Side::Bottom, 0.65),
+        ])
+        .collect();
+    blocks.push(("Crowded", rect(600.0, 0.0, 60.0, 60.0), right, crowded));
+    let tiny = pairs(0, Input, Side::Left)
+        .chain([port(2, Output, Side::Right, 0.5)])
+        .collect();
+    blocks.push(("Tiny", rect(730.0, 20.0, 30.0, 20.0), right, tiny));
     Ports {
         blocks,
         names: PortNames::All,
@@ -201,4 +220,43 @@ fn hovered_port_shows_its_direction() {
     harness.hover_at(output);
     harness.run();
     snapshot(&mut harness, "ports_hover");
+}
+
+/// Records the places of the port names of all blocks in a frame.
+#[derive(Default)]
+struct Recorder(RefCell<Vec<Vec<TextPlace>>>);
+
+impl Appearance<Ports> for Recorder {
+    fn paint_block(&self, block: &BlockPainter<'_, Ports>) {
+        let places = block.port_names.iter().map(|name| name.place);
+        self.0.borrow_mut().push(places.collect());
+    }
+}
+
+#[test]
+fn places_of_names_do_not_depend_on_the_zoom() {
+    let ports = ports();
+    let at = |zoom: f32| {
+        let recorder = Recorder::default();
+        let mut state = State::default();
+        state.viewport = Viewport::View(View::new(Point::new(400.0, 100.0), zoom));
+        let mut harness = Harness::builder()
+            .with_size(vec2(860.0, 300.0))
+            .build_ui(|ui| {
+                recorder.0.borrow_mut().clear();
+                let widget = Flowgraph::new(&ports, &mut state).appearance(&recorder);
+                widget.show(ui);
+            });
+        harness.run();
+        drop(harness);
+        recorder.0.into_inner()
+    };
+    let normal = at(1.0);
+    let upright = |place: &TextPlace| place.direction == TextDirection::Upright;
+    let shrunk = |place: &TextPlace| place.size < normal[0][0].size;
+    assert!(normal.iter().flatten().any(upright));
+    assert!(normal.iter().flatten().any(shrunk));
+    for zoom in [0.1, 0.33, 0.7, 0.97, 1.31, 2.0, 5.3, 8.0] {
+        assert_eq!(at(zoom), normal, "{zoom}");
+    }
 }

@@ -1,12 +1,12 @@
 //! Painting of grid, blocks, wires and marquee.
 
-use egui::{Color32, Mesh, Painter, Pos2, Shape, Stroke, StrokeKind, Visuals, pos2, vec2};
+use egui::{Align2, Color32, Mesh, Painter, Pos2, Shape, Stroke, StrokeKind, Visuals, pos2, vec2};
 
-use crate::appearance::{PortName, accent, ink, paint_text, valid_font_size};
+use crate::appearance::{accent, ink, paint_text, text_width, valid_font_size};
 use crate::edit::{LooseEnd, Wiring};
 use crate::geom::{
     Anchor, BlockOf, Corner, Diagram, Endpoint, EndpointOf, Guide, Junction, PORT_MARK_LENGTH,
-    Path, Point, PortRefOf, Rect, Routes, Scene, Trunks, WireOf,
+    Path, Point, PortRefOf, Rect, Routes, Scene, TextAlign, TextPlace, Trunks, WireOf,
 };
 use crate::{Appearance, BlockPainter, ItemState, Transform, WirePainter, WireStyle};
 
@@ -111,6 +111,8 @@ impl<D: Diagram> Paint<'_, D> {
                 Some(wiring) if !wiring.concerns(block) => &dimmed,
                 _ => self.painter,
             };
+            let port_names =
+                block.place_port_names(font_size * 0.85, |text| text_width(painter, text));
             self.appearance.paint_block(&BlockPainter {
                 painter,
                 transform: self.transform,
@@ -118,11 +120,10 @@ impl<D: Diagram> Paint<'_, D> {
                 state: state(&block.id),
                 visuals: self.visuals,
                 font_size,
+                port_names: &port_names,
             });
-            for port in &block.ports {
-                if block.shows_port_names(port.direction) {
-                    self.port_name(painter, block.anchor(port), font_size, &port.name);
-                }
+            for name in &port_names {
+                self.port_name(painter, &name.place, &name.port.name);
             }
             for port in open {
                 // The wire being drawn, or the ring of an allowed port, takes the
@@ -138,13 +139,17 @@ impl<D: Diagram> Paint<'_, D> {
         }
     }
 
-    fn port_name(&self, painter: &Painter, anchor: Anchor, font_size: f32, name: &str) {
-        let place = PortName::new(anchor, font_size);
+    fn port_name(&self, painter: &Painter, place: &TextPlace, name: &str) {
         paint_text(
             painter,
             &self.transform,
             self.transform.to_screen(place.position),
-            place.align,
+            match place.align {
+                TextAlign::Start => Align2::LEFT_CENTER,
+                TextAlign::Middle => Align2::CENTER_CENTER,
+                TextAlign::End => Align2::RIGHT_CENTER,
+            },
+            place.direction,
             place.size,
             name,
             ink(self.visuals),

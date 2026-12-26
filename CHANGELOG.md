@@ -28,6 +28,8 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
 - Marks at ports without a wire, which show the direction of the signal. Rings on
   hovered ports and on allowed targets of a connection contain the same mark.
 - Block names that keep clear of port names and marks.
+- `BlockPainter::port_names`, the port names of a block with their places, for
+  applications that paint their own blocks.
 - Names of blocks, ports and buttons for screen readers.
 - Feature `serde` for the view, the selection and the settings of the panel.
 
@@ -37,6 +39,11 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
   lookup by id through `Scene`.
 - `PortNames`, the rule of a block for drawing port names: from two ports in a
   direction upwards, or always.
+- `Block::place_port_names`, which places the drawn port names of a block. Crowded
+  names at the top or bottom are upright, and names that still overlap shrink
+  together, down to half their size. The widget and the SVG export use it.
+- `svg_port_names` and `svg_text_width`, the places and the text widths of the SVG
+  export, for applications that draw their own blocks in it.
 - `Scene::open_ports` and `PortRef::mark` for ports without a wire. The SVG export
   draws the same marks as the widget.
 - Trait `Router`, bends placed by the user, and the route cache `Routes`.

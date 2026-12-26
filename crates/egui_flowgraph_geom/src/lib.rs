@@ -11,7 +11,8 @@
 //! - A [`Block`] has a name, a rectangle, an [`Orientation`] and typed
 //!   [`Port`]s. The rectangle is the one that appears on the canvas. Ports are
 //!   given in the frame of a block that faces right, and [`Block::anchor`]
-//!   computes where they appear. [`PortNames`] decides which names are drawn, and
+//!   computes where they appear. [`PortNames`] decides which names are drawn,
+//!   [`Block::place_port_names`] places them without overlaps where possible, and
 //!   [`Scene::open_ports`] lists the ports without a wire.
 //! - A [`Wire`] connects an output to an input. Each [`Endpoint`] names both
 //!   block and port. The [`Route`] is automatic or holds the corner points
@@ -131,6 +132,7 @@ mod hit;
 mod junctions;
 mod maze;
 mod model;
+mod names;
 mod orientation;
 mod path;
 mod router;
@@ -150,6 +152,7 @@ pub use model::{
     Bends, Block, BlockOf, DEFAULT_MIN_SIZE, Diagram, Direction, Endpoint, EndpointOf, Port,
     PortNames, PortRefOf, Route, Wire, WireOf,
 };
+pub use names::{PortName, TextAlign, TextDirection, TextPlace};
 pub use orientation::{Orientation, Side};
 pub use path::{Path, PathPoint};
 pub use router::{DEFAULT_STUB, RouteRequest, Router, SimpleRouter};
@@ -158,7 +161,10 @@ pub use scene::{Anchor, Connection, EndpointError, PORT_MARK_LENGTH, PortRef, Sc
 pub use shape::{Corner, Point, Rect, Vec2};
 pub use simplify::RouteChange;
 pub use snap::{Guide, Snap, Snapping};
-pub use svg::{BlockBody, DefaultStyle, SvgElements, SvgStyle, WireStyle, escape_xml, render_svg};
+pub use svg::{
+    BlockBody, DefaultStyle, SvgElements, SvgStyle, WireStyle, escape_xml, render_svg,
+    svg_port_names, svg_text_width,
+};
 
 /// Compiles the code of the README.
 #[cfg(doctest)]
