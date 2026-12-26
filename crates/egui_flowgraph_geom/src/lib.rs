@@ -150,3 +150,8 @@ pub use scene::{Anchor, Connection, EndpointError, PortRef, Scene};
 pub use shape::{Corner, Point, Rect, Vec2};
 pub use snap::{Guide, Snap, Snapping};
 pub use svg::{BlockBody, DefaultStyle, SvgStyle, WireStyle, escape_xml, render_svg};
+
+/// Compiles the code of the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
