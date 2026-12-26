@@ -4,15 +4,35 @@ description = "Block diagram editor widget for egui: oriented blocks, typed port
 readme = "../../README.md"
 keywords = ["egui", "diagram", "flowgraph", "node", "editor"]
 categories = ["gui", "visualization"]
+# Images are large and compare only on Linux.
+exclude = ["tests/snapshots"]
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Serialization of view and selection, and of the types in `geom` that an
+# application stores.
+serde = ["dep:serde", "egui_flowgraph_geom/serde"]
+
 [dependencies]
 egui.workspace = true
 egui_flowgraph_geom.workspace = true
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+eframe = { workspace = true, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+egui_kittest = { workspace = true, features = ["snapshot", "wgpu"] }
+serde_json.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[[bench]]
+name = "frame"
+harness = false
 
 [lints]
 workspace = true

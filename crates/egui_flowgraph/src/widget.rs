@@ -1,0 +1,260 @@
+//! The widget and its response.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use egui::accesskit::Action;
+use egui::{AsIdSalt, IdSalt, Response, Role, Sense, Ui, UiBuilder, WidgetInfo, vec2};
+
+use crate::geom::{BlockOf, DEFAULT_STUB, Diagram, Hit, Router, Scene, SimpleRouter, bounds};
+use crate::interact::{Interaction, select_block};
+use crate::paint::Paint;
+use crate::state::{Drag, Item};
+use crate::{
+    Appearance, DefaultAppearance, Event, EventOf, FlowgraphState, ItemState, Transform, View,
+    Viewport,
+};
+
+/// Size on an axis where the parent has no limit, such as inside a scroll area.
+const UNLIMITED_SIZE: f32 = 400.0;
+
+/// Distance between grid dots unless the application sets another.
+const DEFAULT_GRID: f32 = 20.0;
+
+/// Widget that shows a [`Diagram`].
+///
+/// The builder borrows everything for one frame. [`show`](Flowgraph::show)
+/// returns the events of that frame.
+#[must_use = "the widget appears when `show` is called"]
+pub struct Flowgraph<'a, D: Diagram> {
+    diagram: &'a D,
+    state: &'a mut FlowgraphState<D::BlockId, D::WireId>,
+    appearance: &'a dyn Appearance<D>,
+    router: &'a dyn Router,
+    grid: Option<f32>,
+    size: Option<egui::Vec2>,
+    id_salt: Option<IdSalt>,
+}
+
+/// Result of [`Flowgraph::show`].
+pub struct FlowgraphResponse<B, P, W> {
+    /// Response of the whole widget. Its
+    /// [`context_menu`](egui::Response::context_menu) shows a menu for
+    /// [`Event::ContextMenu`].
+    pub response: Response,
+    /// Actions of the user during the frame.
+    pub events: Vec<Event<B, P, W>>,
+    /// Item under the pointer; `None` over empty canvas and during a drag.
+    pub hovered: Option<Hit<B, P, W>>,
+    /// Conversion between canvas and screen, for overlays and drop positions.
+    pub transform: Transform,
+}
+
+impl<'a, D: Diagram> Flowgraph<'a, D> {
+    /// Creates the widget for a diagram and the state that belongs to it.
+    pub const fn new(diagram: &'a D, state: &'a mut FlowgraphState<D::BlockId, D::WireId>) -> Self {
+        Self {
+            diagram,
+            state,
+            appearance: &DefaultAppearance,
+            router: &SimpleRouter { stub: DEFAULT_STUB },
+            grid: Some(DEFAULT_GRID),
+            size: None,
+            id_salt: None,
+        }
+    }
+
+    /// Sets the drawing of blocks and wires.
+    pub const fn appearance(mut self, appearance: &'a dyn Appearance<D>) -> Self {
+        self.appearance = appearance;
+        self
+    }
+
+    /// Replaces the router of automatic wires, which is [`SimpleRouter`] by
+    /// default.
+    ///
+    /// All wires are routed again when [`Router::cache_key`] changes.
+    pub const fn router(mut self, router: &'a dyn Router) -> Self {
+        self.router = router;
+        self
+    }
+
+    /// Sets the distance between grid dots in canvas units, which is `20.0` by
+    /// default; `None` hides them.
+    ///
+    /// Zoomed out, the widget shows every second dot, every fourth, and so on.
+    pub const fn grid(mut self, distance: Option<f32>) -> Self {
+        self.grid = distance;
+        self
+    }
+
+    /// Sets the size of the widget. By default, it fills the available space,
+    /// and takes 400 points along an axis without a limit.
+    pub const fn size(mut self, size: egui::Vec2) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    /// Sets the source of the widget id.
+    ///
+    /// By default, the id follows from the position among the widgets of the
+    /// [`Ui`]. A drag then ends when a widget appears before this one.
+    pub fn id_salt(mut self, salt: impl AsIdSalt) -> Self {
+        self.id_salt = Some(IdSalt::new(salt));
+        self
+    }
+
+    /// Shows the widget and applies pan, zoom and selection to the state.
+    ///
+    /// Selected ids that the diagram no longer contains are removed from the
+    /// selection.
+    pub fn show(self, ui: &mut Ui) -> FlowgraphResponse<D::BlockId, D::PortId, D::WireId> {
+        let scene = Scene::new(self.diagram);
+        let state = self.state;
+        state.selection.retain_existing(&scene);
+        state.session.routes.update(&scene, self.router);
+
+        let size = self.size.unwrap_or_else(|| ui.available_size());
+        let limited = |size: f32| {
+            if size.is_finite() {
+                size
+            } else {
+                UNLIMITED_SIZE
+            }
+        };
+        let size = vec2(limited(size.x), limited(size.y)).max(egui::Vec2::ZERO);
+        let (auto_id, rect) = ui.allocate_space(size);
+        let id = self
+            .id_salt
+            .map_or(auto_id, |salt| ui.make_persistent_id(salt));
+        // Not focusable with the Tab key, because no key acts on the widget.
+        let response = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
+
+        let content = || bounds(&scene, &state.session.routes);
+        let mut view = match state.viewport {
+            Viewport::View(view) => view,
+            Viewport::Fit => content().map_or_else(View::default, |b| View::fit(b, rect.size())),
+        };
+        let mut interaction = Interaction {
+            ui,
+            response: &response,
+            scene: &scene,
+            state,
+            view: &mut view,
+        };
+        let mut events = interaction.run();
+        let hovered = interaction.hovered();
+        // The size is not final in a sizing pass or while a panel opens.
+        let is_sized = rect.width() >= 1.0 && rect.height() >= 1.0 && !ui.is_sizing_pass();
+        if is_sized {
+            state.viewport = Viewport::View(view);
+        }
+        let transform = view.transform(rect);
+
+        events.extend(accessibility_nodes(
+            ui, &response, &transform, &scene, state,
+        ));
+
+        if ui.is_rect_visible(rect) {
+            let paint = Paint {
+                painter: &ui.painter_at(rect),
+                transform,
+                visuals: ui.visuals(),
+                appearance: self.appearance,
+                scene: &scene,
+                routes: &state.session.routes,
+            };
+            paint.background(self.grid);
+            let hovered = hovered.as_ref().map(Item::of);
+            paint.blocks(|id| ItemState {
+                selected: state.selection.contains_block(id),
+                hovered: matches!(hovered, Some(Item::Block(hovered)) if hovered == id),
+            });
+            paint.wires(|id| ItemState {
+                selected: state.selection.contains_wire(id),
+                hovered: matches!(hovered, Some(Item::Wire(hovered)) if hovered == id),
+            });
+            if let Some(Drag::Marquee { origin, .. }) = &state.session.drag
+                && let Some(pointer) = ui.input(|i| i.pointer.latest_pos())
+            {
+                let origin = transform.to_screen(*origin);
+                paint.marquee(egui::Rect::from_two_pos(origin, pointer));
+            }
+        }
+
+        FlowgraphResponse {
+            response,
+            events,
+            hovered,
+            transform,
+        }
+    }
+}
+
+/// Describes the blocks and ports to screen readers, and returns the event of a
+/// click that a screen reader requests.
+///
+/// Costs nothing while no screen reader is active.
+fn accessibility_nodes<D: Diagram>(
+    ui: &mut Ui,
+    response: &Response,
+    transform: &Transform,
+    scene: &Scene<'_, D>,
+    state: &mut FlowgraphState<D::BlockId, D::WireId>,
+) -> Option<EventOf<D>> {
+    response.widget_info(|| WidgetInfo::new(Role::Canvas));
+    if !ui.has_accesskit_node(response.id) {
+        return None;
+    }
+    let ui = ui.new_child(
+        UiBuilder::new()
+            .id_salt(IdSalt::new(("flowgraph items", response.id.value())))
+            .max_rect(response.rect)
+            .accessibility_parent(response.id),
+    );
+    let mut event = None;
+    for block in scene.blocks() {
+        let rect = transform.rect_to_screen(block.rect);
+        if !rect.is_finite() {
+            continue;
+        }
+        let id = ui.make_persistent_id(("block", hash(&block.id)));
+        if ui.is_enabled() && ui.input(|i| i.has_accesskit_action_request(id, Action::Click)) {
+            event = select_block::<D>(state, &block.id);
+        }
+        let node = ui.interact(rect, id, Sense::hover());
+        node.widget_info(|| {
+            WidgetInfo::labeled(Role::GraphicsObject, ui.is_enabled(), &block.name)
+        });
+        ui.accesskit_node_builder(id, |node| {
+            node.set_selected(state.selection.contains_block(&block.id));
+            node.add_action(Action::Click);
+        });
+        port_nodes::<D>(&ui, id, transform, block);
+    }
+    event
+}
+
+fn port_nodes<D: Diagram>(
+    ui: &Ui,
+    block_id: egui::Id,
+    transform: &Transform,
+    block: &BlockOf<'_, D>,
+) {
+    for port in &block.ports {
+        let center = transform.to_screen(block.anchor(port).position);
+        let rect = egui::Rect::from_center_size(center, vec2(8.0, 8.0));
+        let id = block_id.with(("port", hash(&port.id)));
+        ui.interact(rect, id, Sense::hover()).widget_info(|| {
+            let name = format!("{}: {}", block.name, port.name);
+            WidgetInfo::labeled(Role::GraphicsSymbol, ui.is_enabled(), name)
+        });
+    }
+}
+
+/// Hashes an id of the application, which need not implement `Debug` as egui
+/// ids require.
+fn hash(id: &impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    id.hash(&mut hasher);
+    hasher.finish()
+}

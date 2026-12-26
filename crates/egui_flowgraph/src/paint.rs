@@ -1,0 +1,287 @@
+//! Painting of grid, blocks, wires and marquee.
+
+use egui::{Align2, Color32, Mesh, Painter, Pos2, Shape, Stroke, StrokeKind, Visuals, pos2, vec2};
+
+use crate::appearance::{accent, ink, paint_text, valid_font_size};
+use crate::geom::{Anchor, Diagram, Junction, Path, Point, Routes, Scene, Side, Trunks};
+use crate::{Appearance, BlockPainter, ItemState, Transform, WirePainter, WireStyle};
+
+/// Smallest distance between grid dots on the screen, in points.
+const MIN_DOT_DISTANCE: f32 = 14.0;
+
+/// Shortest dash pattern on the screen, in points. Shorter ones look solid and
+/// take many shapes.
+const MIN_DASH_PATTERN: f32 = 1.5;
+
+/// Inputs of a frame that all layers need.
+pub(crate) struct Paint<'a, D: Diagram> {
+    pub(crate) painter: &'a Painter,
+    pub(crate) transform: Transform,
+    pub(crate) visuals: &'a Visuals,
+    pub(crate) appearance: &'a dyn Appearance<D>,
+    pub(crate) scene: &'a Scene<'a, D>,
+    pub(crate) routes: &'a Routes<D::WireId>,
+}
+
+impl<D: Diagram> Paint<'_, D> {
+    pub(crate) fn background(&self, grid: Option<f32>) {
+        let rect = self.painter.clip_rect();
+        self.painter.rect_filled(rect, 0, self.visuals.panel_fill);
+        if let Some(grid) = grid
+            && grid.is_finite()
+            && grid > 0.0
+        {
+            self.grid(grid);
+        }
+    }
+
+    /// Paints grid dots as one mesh of squares aligned to pixels. The distance
+    /// doubles until the dots are far enough apart.
+    fn grid(&self, grid: f32) {
+        let scale = f64::from(self.transform.scale());
+        let distance = f64::from(grid) * scale;
+        let doublings = (f64::from(MIN_DOT_DISTANCE) / distance).log2().ceil();
+        let step = f64::from(grid) * doublings.max(0.0).exp2();
+
+        let clip = self.painter.clip_rect();
+        let origin = self.transform.to_screen(Point::default());
+        // Screen positions of the first dot and number of dots per axis. The
+        // count is limited by the widget size, independent of coordinates.
+        let axis = |origin: f32, min: f32, max: f32| {
+            let step = step * scale;
+            let first = ((f64::from(min) - f64::from(origin)) / step).ceil();
+            let count = (f64::from(max - min) / step).ceil().max(0.0) as usize + 1;
+            (0..count).map(move |i| (f64::from(origin) + (first + i as f64) * step) as f32)
+        };
+
+        let pixels = self.painter.pixels_per_point();
+        let size = (1.5 * pixels).round().max(1.0) / pixels;
+        let color = self
+            .visuals
+            .panel_fill
+            .lerp_to_gamma(ink(self.visuals), 0.3);
+        let mut mesh = Mesh::default();
+        for x in axis(origin.x, clip.min.x, clip.max.x) {
+            for y in axis(origin.y, clip.min.y, clip.max.y) {
+                let min = pos2(x - size / 2.0, y - size / 2.0);
+                let min = (min.to_vec2() * pixels).round() / pixels;
+                let dot = egui::Rect::from_min_size(min.to_pos2(), vec2(size, size));
+                mesh.add_colored_rect(dot, color);
+            }
+        }
+        self.painter.add(Shape::mesh(mesh));
+    }
+
+    pub(crate) fn blocks(&self, state: impl Fn(&D::BlockId) -> ItemState) {
+        let font_size = valid_font_size(self.appearance.font_size());
+        for block in self.scene.blocks() {
+            if !self.transform.rect_to_screen(block.rect).is_finite() {
+                continue;
+            }
+            self.appearance.paint_block(&BlockPainter {
+                painter: self.painter,
+                transform: self.transform,
+                block,
+                state: state(&block.id),
+                visuals: self.visuals,
+                font_size,
+            });
+            for port in &block.ports {
+                if block.shows_port_names(port.direction) {
+                    self.port_name(block.anchor(port), font_size, &port.name);
+                }
+            }
+        }
+    }
+
+    fn port_name(&self, anchor: Anchor, font_size: f32, name: &str) {
+        let size = font_size * 0.85;
+        let align = match anchor.side {
+            Side::Left => Align2::LEFT_CENTER,
+            Side::Right => Align2::RIGHT_CENTER,
+            Side::Top => Align2::CENTER_TOP,
+            Side::Bottom => Align2::CENTER_BOTTOM,
+        };
+        let position = anchor.position + anchor.normal() * (size * -0.4);
+        paint_text(
+            self.painter,
+            &self.transform,
+            self.transform.to_screen(position),
+            align,
+            size,
+            name,
+            ink(self.visuals),
+        );
+    }
+
+    pub(crate) fn wires(&self, state: impl Fn(&D::WireId) -> ItemState) {
+        let font_size = valid_font_size(self.appearance.font_size());
+        let wires: Vec<(ItemState, WireStyle)> = self
+            .scene
+            .wires()
+            .iter()
+            .map(|wire| {
+                let state = state(&wire.id);
+                let style = self.appearance.wire_style(wire, self.visuals);
+                (state, style.highlighted(state, self.visuals))
+            })
+            .collect();
+
+        let arrow = font_size * 0.65;
+        let trunks = Trunks::new(self.scene, self.routes);
+        for stroke in &trunks.strokes {
+            let (state, style) = &wires[stroke.wire];
+            if !state.is_highlighted() {
+                self.line(&stroke.points, style, arrow);
+            }
+        }
+        for (i, path) in self.routes.iter() {
+            let (state, style) = &wires[i];
+            if !state.is_highlighted() {
+                self.arrowhead(path.target(), arrow, style);
+            }
+        }
+        // A highlighted wire covers the trunk that it shares with others, so
+        // that all of it stands out. Selected wires come last.
+        for selected in [false, true] {
+            for (i, path) in self.routes.iter() {
+                let (state, style) = &wires[i];
+                if state.is_highlighted() && state.selected == selected {
+                    self.line(path.points(), style, arrow);
+                    self.arrowhead(path.target(), arrow, style);
+                }
+            }
+        }
+        for &Junction { position, wire } in &trunks.junctions {
+            let position = self.transform.to_screen(position);
+            let radius = font_size * 0.25 * self.transform.scale();
+            self.painter
+                .circle_filled(position, radius, wires[wire].1.color);
+        }
+        for (i, path) in self.routes.iter() {
+            let (state, style) = &wires[i];
+            self.decorate(i, path, *state, style, font_size);
+        }
+    }
+
+    fn decorate(
+        &self,
+        index: usize,
+        path: &Path,
+        state: ItemState,
+        style: &WireStyle,
+        font_size: f32,
+    ) {
+        self.appearance.decorate_wire(&WirePainter {
+            painter: self.painter,
+            transform: self.transform,
+            wire: &self.scene.wires()[index],
+            path,
+            style,
+            state,
+            visuals: self.visuals,
+            font_size,
+        });
+    }
+
+    fn line(&self, points: &[Point], style: &WireStyle, arrow: f32) {
+        let stroke = style.stroke(&self.transform);
+        let mut points: Vec<Pos2> = points
+            .iter()
+            .map(|&point| self.aligned(point, &stroke))
+            .collect();
+        // Points closer than a pixel fall on each other.
+        points.dedup();
+        // The line ends inside the arrowhead, so that it does not widen the
+        // tip.
+        if let [.., before, end] = &mut points[..] {
+            let back = *before - *end;
+            let cut = (arrow * self.transform.scale() * 0.5).min(back.length() * 0.5);
+            *end += back.normalized() * cut;
+        }
+        match dash_pattern(&style.dash, self.transform.scale()) {
+            None => {
+                self.painter.add(Shape::line(points, stroke));
+            }
+            Some((dashes, gaps)) => {
+                let shapes = Shape::dashed_line_with_offset(&points, stroke, &dashes, &gaps, 0.0);
+                self.painter.extend(shapes);
+            }
+        }
+    }
+
+    /// Returns the screen position moved by less than a pixel, so that
+    /// horizontal and vertical lines with the width of `stroke` are sharp.
+    fn aligned(&self, point: Point, stroke: &Stroke) -> Pos2 {
+        let mut position = self.transform.to_screen(point);
+        let pixels = self.painter.pixels_per_point();
+        stroke.round_center_to_pixel(pixels, &mut position.x);
+        stroke.round_center_to_pixel(pixels, &mut position.y);
+        position
+    }
+
+    fn arrowhead(&self, target: Anchor, length: f32, style: &WireStyle) {
+        let stroke = style.stroke(&self.transform);
+        let tip = self.aligned(target.position, &stroke);
+        let normal = vec2(target.normal().x, target.normal().y);
+        // The tip stays legible on wide lines.
+        let length = (length * self.transform.scale()).max(stroke.width * 2.5);
+        let base = tip + normal * length;
+        let half = normal.rot90() * (length * 0.45);
+        let points = vec![tip, base + half, base - half];
+        self.painter
+            .add(Shape::convex_polygon(points, style.color, Stroke::NONE));
+    }
+
+    pub(crate) fn marquee(&self, rect: egui::Rect) {
+        let color = accent(self.visuals);
+        let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 24);
+        let stroke = Stroke::new(1.0, color);
+        self.painter.rect(rect, 0, fill, stroke, StrokeKind::Inside);
+    }
+}
+
+/// Returns the lengths of dashes and gaps on the screen; `None` for a solid
+/// line.
+fn dash_pattern(dash: &[f32], scale: f32) -> Option<(Vec<f32>, Vec<f32>)> {
+    let valid = |length: &f32| length.is_finite() && *length >= 0.0;
+    if !dash.iter().all(valid) {
+        return None;
+    }
+    // An odd number of lengths swaps dashes and gaps on every repetition.
+    let repetitions = if dash.len().is_multiple_of(2) { 1 } else { 2 };
+    let lengths: Vec<f32> = dash
+        .iter()
+        .map(|length| length * scale)
+        .cycle()
+        .take(dash.len() * repetitions)
+        .collect();
+    if lengths.iter().sum::<f32>() < MIN_DASH_PATTERN {
+        return None;
+    }
+    let every_other = |start: usize| lengths.iter().copied().skip(start).step_by(2).collect();
+    Some((every_other(0), every_other(1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dash_lengths_alternate() {
+        let pattern = |dash: &[f32]| dash_pattern(dash, 2.0);
+        assert_eq!(pattern(&[]), None);
+        assert_eq!(pattern(&[4.0, 1.0]), Some((vec![8.0], vec![2.0])));
+        assert_eq!(pattern(&[3.0]), Some((vec![6.0], vec![6.0])));
+        // The sequence 1 2 3 1 2 3 has the dashes 1 3 2 and the gaps 2 1 3.
+        let odd = Some((vec![2.0, 6.0, 4.0], vec![4.0, 2.0, 6.0]));
+        assert_eq!(pattern(&[1.0, 2.0, 3.0]), odd);
+    }
+
+    #[test]
+    fn unusable_dash_patterns_are_solid() {
+        for dash in [&[0.0, 0.0][..], &[f32::NAN, 2.0], &[-1.0, 5.0], &[0.1, 0.1]] {
+            assert_eq!(dash_pattern(dash, 1.0), None, "{dash:?}");
+        }
+    }
+}
