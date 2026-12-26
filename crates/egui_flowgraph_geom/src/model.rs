@@ -65,6 +65,7 @@ pub type PortRefOf<'a, D> =
 
 /// Direction of the signal at a port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Direction {
     /// Wires end at the port.
     Input,
@@ -184,6 +185,7 @@ impl<'a, B, P, T> Block<'a, B, P, T> {
 
 /// End of a wire: a port of a block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Endpoint<B, P> {
     /// Id of the block.
     pub block: B,

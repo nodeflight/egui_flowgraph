@@ -4,6 +4,7 @@ use crate::Vec2;
 
 /// Side of a rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Side {
     /// Side with the smallest `x`.
     Left,
@@ -57,6 +58,7 @@ impl Side {
 /// this respect `Left` and `Up` differ from a mirror image, which reverses the
 /// order on the two sides parallel to the mirrored axis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Orientation {
     /// Faces right, the frame in which ports are described.
     #[default]

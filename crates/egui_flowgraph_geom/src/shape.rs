@@ -6,6 +6,7 @@ use crate::Side;
 
 /// Position on the canvas. `x` grows to the right and `y` grows downwards.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Point {
     /// Distance to the right of the canvas origin.
     pub x: f32,
@@ -26,6 +27,7 @@ impl Point {
 
 /// Displacement between two points, or a size.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Vec2 {
     /// Extent to the right.
     pub x: f32,
@@ -101,9 +103,30 @@ impl Corner {
 ///
 /// The constructors order the corners, so width and height are never negative.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(from = "Corners")
+)]
 pub struct Rect {
     min: Point,
     max: Point,
+}
+
+/// Stored form of a rectangle, whose corners may be in any order.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[serde(rename = "Rect")]
+struct Corners {
+    min: Point,
+    max: Point,
+}
+
+#[cfg(feature = "serde")]
+impl From<Corners> for Rect {
+    fn from(corners: Corners) -> Self {
+        Self::from_corners(corners.min, corners.max)
+    }
 }
 
 impl Rect {
@@ -255,5 +278,16 @@ mod tests {
         assert_eq!(at(-1.0), Point::new(50.0, 20.0));
         assert_eq!(at(f32::INFINITY), Point::new(50.0, 100.0));
         assert_eq!(at(f32::NAN), Point::new(50.0, 20.0));
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn stored_rectangle_has_ordered_corners() {
+        let rect = Rect::from_min_size(Point::new(1.0, 2.0), Vec2::new(3.0, 4.0));
+        let text = serde_json::to_string(&rect).unwrap();
+        assert_eq!(text, r#"{"min":{"x":1.0,"y":2.0},"max":{"x":4.0,"y":6.0}}"#);
+        assert_eq!(serde_json::from_str::<Rect>(&text).unwrap(), rect);
+        let swapped = r#"{"min":{"x":4.0,"y":2.0},"max":{"x":1.0,"y":6.0}}"#;
+        assert_eq!(serde_json::from_str::<Rect>(swapped).unwrap(), rect);
     }
 }

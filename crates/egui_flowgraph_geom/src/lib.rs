@@ -1,7 +1,7 @@
 //! Model traits and geometry for block diagrams with orthogonal wires.
 //!
-//! The crate has no dependencies, so programs without a GUI can use it. The
-//! egui widget is in the `egui_flowgraph` crate.
+//! The crate has no dependencies by default, so programs without a GUI can use
+//! it. The egui widget is in the `egui_flowgraph` crate.
 //!
 //! # Concepts
 //!
@@ -27,6 +27,10 @@
 //! - [`render_svg`] exports the diagram, with an [`SvgStyle`] for symbols and
 //!   wire styles of the application.
 //! - [`Diagram::can_connect`] decides which ports connect.
+//!
+//! The feature `serde` implements `Serialize` and `Deserialize` for the types
+//! that an application stores with its model, such as [`Point`] and
+//! [`Endpoint`].
 //!
 //! Coordinates are `f32` in units of the application, with `y` growing
 //! downwards.
