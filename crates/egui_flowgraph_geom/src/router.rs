@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use crate::path::{direction, midpoint, positive_stub, push_simplified};
+use crate::path::{direction, is_horizontal, midpoint, positive_stub, push_simplified};
 use crate::{Anchor, Path, Point, Rect};
 
 /// Length of the straight piece at each port that routers use by default.
@@ -252,7 +252,13 @@ impl<'a> Search<'a> {
             Family::TwoTurns => {
                 let across = xs.iter().map(|&x| self.shape(&[p(x, a.y), p(x, b.y)]));
                 let along = ys.iter().map(|&y| self.shape(&[p(a.x, y), p(b.x, y)]));
-                across.chain(along).flatten().collect()
+                // Shapes that turn halfway between the ports come first, so that
+                // they win ties for vertical ports as well.
+                if is_horizontal(self.request.source.side) {
+                    across.chain(along).flatten().collect()
+                } else {
+                    along.chain(across).flatten().collect()
+                }
             }
             Family::ThreeTurns => {
                 let pairs = xs.iter().flat_map(|&x| ys.iter().map(move |&y| (x, y)));
@@ -444,6 +450,19 @@ mod tests {
             let x = 40.0 + gap / 2.0;
             assert_eq!(path.corners(), points(&[(x, 10.0), (x, 60.0)]));
         }
+    }
+
+    #[test]
+    fn facing_vertical_ports_give_a_z_in_the_middle() {
+        let blocks = [rect(0.0, 0.0, 40.0, 20.0), rect(100.0, 120.0, 40.0, 20.0)];
+        let (upper, lower) = (
+            anchor(20.0, 20.0, Side::Bottom),
+            anchor(120.0, 120.0, Side::Top),
+        );
+        let down = route(upper, lower, &blocks);
+        assert_eq!(down.corners(), points(&[(20.0, 70.0), (120.0, 70.0)]));
+        let up = route(lower, upper, &blocks);
+        assert_eq!(up.corners(), points(&[(120.0, 70.0), (20.0, 70.0)]));
     }
 
     #[test]
