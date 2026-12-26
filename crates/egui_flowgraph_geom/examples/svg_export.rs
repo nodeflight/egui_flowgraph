@@ -1,7 +1,7 @@
 //! Writes the SVG of a control loop with a feedback path.
 //!
 //! ```sh
-//! cargo run -p egui_flowgraph_geom --example control_loop -- control_loop.svg
+//! cargo run -p egui_flowgraph_geom --example svg_export -- control_loop.svg
 //! ```
 //!
 //! Without an argument, the document goes to the standard output.

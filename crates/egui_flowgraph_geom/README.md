@@ -10,10 +10,10 @@ points, rectangles, orientations and endpoints.
 - Junctions, hit testing, and snapping to blocks and grid
 - SVG export with custom block symbols and wire styles
 
-The example `control_loop` writes the SVG of a control loop:
+The example `svg_export` writes the SVG of a control loop:
 
 ```sh
-cargo run -p egui_flowgraph_geom --example control_loop -- control_loop.svg
+cargo run -p egui_flowgraph_geom --example svg_export -- control_loop.svg
 ```
 
 The egui widget is in the `egui_flowgraph` crate.
