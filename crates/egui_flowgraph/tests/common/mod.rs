@@ -1,9 +1,11 @@
-//! Pointer input for the tests.
+//! Pointer input and image comparison for the tests.
 
 // Every test file compiles this module and uses a part of it.
 #![allow(dead_code)]
 
 pub mod row;
+
+use std::path::Path;
 
 use egui_flowgraph::egui::{Event as Input, Modifiers, PointerButton, Pos2, Vec2};
 use egui_kittest::Harness;
@@ -48,4 +50,13 @@ pub fn drag<S>(h: &mut Harness<'_, S>, which: PointerButton, from: Pos2, by: Vec
     begin_drag(h, which, from, by);
     button(h, from + by, which, false);
     h.run();
+}
+
+/// Compares the image. Other platforms rasterize edges differently, so only
+/// Linux compares. The published package contains the tests without the images.
+pub fn snapshot<S>(h: &mut Harness<'_, S>, name: &str) {
+    let images = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots");
+    if cfg!(target_os = "linux") && images.is_dir() {
+        h.snapshot(name);
+    }
 }

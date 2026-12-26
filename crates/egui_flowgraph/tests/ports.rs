@@ -11,6 +11,8 @@ use egui_flowgraph::{Flowgraph, FlowgraphState, ViewPanel};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
+use common::snapshot;
+
 type State = FlowgraphState<usize, usize, usize>;
 
 /// Name, rectangle, orientation and ports of a block.
@@ -170,14 +172,6 @@ fn harness(theme: Theme, ports: Ports) -> Harness<'static, State> {
         );
     harness.run();
     harness
-}
-
-/// Compares the image. Other platforms rasterize edges differently, so only
-/// Linux compares.
-fn snapshot(harness: &mut Harness<'_, State>, name: &str) {
-    if cfg!(target_os = "linux") {
-        harness.snapshot(name);
-    }
 }
 
 #[test]

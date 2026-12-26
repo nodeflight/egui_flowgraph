@@ -12,7 +12,7 @@ use egui_kittest::kittest::Queryable;
 
 use app::App;
 use app::model::{BlockId, PortId};
-use common::{begin_drag, drag};
+use common::{begin_drag, drag, snapshot};
 
 fn harness(theme: Theme) -> Harness<'static, App> {
     let mut harness = Harness::builder()
@@ -24,14 +24,6 @@ fn harness(theme: Theme) -> Harness<'static, App> {
         .build_ui_state(|ui, app: &mut App| app.ui(ui), App::default());
     harness.run();
     harness
-}
-
-/// Compares the image. Other platforms rasterize edges differently, so only
-/// Linux compares.
-fn snapshot(harness: &mut Harness<'_, App>, name: &str) {
-    if cfg!(target_os = "linux") {
-        harness.snapshot(name);
-    }
 }
 
 /// Selects the gain and the feedback wire, which shows both kinds of handles.
