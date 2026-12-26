@@ -1,5 +1,7 @@
 //! Router that searches a grid of lines around blocks and wires.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::path::{direction, is_horizontal, midpoint, positive_stub, push_simplified};
@@ -161,13 +163,20 @@ const MAX_OPEN: Cost = CLOSED - 1;
 /// Largest number of lines per axis that come from the surroundings of a wire.
 const MAX_LINES: f32 = 64.0;
 
-/// Number of nodes from which a grid leaves out lines at the corners of other wires.
-/// Corners at `n` different places add up to `n * n` nodes.
-const MANY_NODES: usize = 1 << 20;
+/// Number of corners of other wires from which a grid leaves out lines at close
+/// corners. Corners at `n` different places add up to `n * n` nodes.
+const MANY_CORNERS: usize = 1000;
 
 /// Largest number of nodes of a grid. Limits the memory, and keeps the numbers of
 /// states and queue entries within `u32`.
-const MAX_NODES: usize = 1 << 24;
+const MAX_NODES: usize = 1 << 22;
+
+/// Visits per state of a grid after which a search takes the states in the exact
+/// order of their costs. Searches between blocks need up to 6.
+const FAST_VISITS: usize = 8;
+
+/// Visits per state of a grid after which a search gives up.
+const MAX_VISITS: usize = 16;
 
 /// Region that a search covers, and the lines that it uses.
 #[derive(Clone, Copy, PartialEq)]
@@ -517,16 +526,18 @@ impl Grid {
     /// Returns `None` if the grid lacks an end of the wire or is too large.
     fn new(search: &Search<'_>, scope: Scope) -> Option<Self> {
         let surroundings = Surroundings::new(search, scope);
-        let nodes = |(xs, ys): &(Lines, Lines)| xs.len().saturating_mul(ys.len());
-        let mut lines = surroundings.lines(search, scope, Rank::Fixed);
-        if nodes(&lines) > MANY_NODES {
-            lines = surroundings.lines(search, scope, Rank::Wire);
-        }
-        let nodes = nodes(&lines);
+        let corners = search.siblings().map(|path| path.corners().len());
+        let corners = corners.sum::<usize>() + search.previous_corners().len();
+        let rank = if corners < MANY_CORNERS {
+            Rank::Fixed
+        } else {
+            Rank::Wire
+        };
+        let (xs, ys) = surroundings.lines(search, scope, rank);
+        let nodes = xs.len().saturating_mul(ys.len());
         if nodes > MAX_NODES {
             return None;
         }
-        let (xs, ys) = lines;
         let mut grid = Self {
             right: vec![0; nodes],
             down: vec![0; nodes],
@@ -754,8 +765,19 @@ impl Grid {
         })
     }
 
-    /// Returns the complete points of the cheapest wire.
+    /// Returns the complete points of the cheapest wire. `None` if there is none, or
+    /// if the search takes too long.
     fn search(&self, search: &Search<'_>) -> Option<Vec<Point>> {
+        let found = self.find(search)?;
+        debug_assert!(found.visits <= self.states() * MAX_VISITS);
+        Some(found.points)
+    }
+
+    const fn states(&self) -> usize {
+        2 * self.right.len()
+    }
+
+    fn find(&self, search: &Search<'_>) -> Option<Found> {
         let width = self.xs.len();
         let (start, goal) = (
             self.node_at(search.source.end)?,
@@ -764,7 +786,7 @@ impl Grid {
         let goal_axis = usize::from(!is_horizontal(search.target.port.side));
         let start_axis = usize::from(!is_horizontal(search.source.port.side));
         let goal_state = 2 * goal + goal_axis;
-        let states = 2 * self.right.len();
+        let states = self.states();
         // Lower limits of the cost from each state to the goal.
         let mut estimates: Vec<Cost> = Vec::with_capacity(states);
         let distances = |lines: &Lines, goal: f32| -> Vec<Cost> {
@@ -825,14 +847,20 @@ impl Grid {
             });
         }
 
+        let mut visits = 0;
         while let Some((state, total)) = queue.pop() {
+            visits += 1;
+            if visits == states * FAST_VISITS {
+                queue.sort();
+            } else if visits > states * MAX_VISITS {
+                return None;
+            }
             let cost = costs[state];
             if total > cost.saturating_add(estimates[state]) {
                 continue;
             }
             if state == goal_state {
-                // Entries of the same bucket can still improve the wire.
-                queue.finish_bucket();
+                queue.finish();
                 continue;
             }
             let (node, axis) = (state / 2, state % 2);
@@ -894,7 +922,7 @@ impl Grid {
             push_simplified(&mut points, self.point(node));
         }
         push_simplified(&mut points, search.target.port.position);
-        Some(points)
+        Some(Found { points, visits })
     }
 
     /// Calls `add` with every state in which a new wire can leave `path`, the
@@ -932,13 +960,75 @@ impl Grid {
     }
 }
 
-/// Priority queue of states with a list for each range of costs. Takes entries of
-/// the same range in any order, which is faster than a heap. The search corrects
-/// the costs of states that it visits too early.
-struct Queue {
+/// Result of a search.
+struct Found {
+    /// Complete points of the wire.
+    points: Vec<Point>,
+    /// Number of queue entries that the search took.
+    visits: usize,
+}
+
+/// Priority queue of states with their total costs.
+enum Queue {
+    /// Fast while few states have similar costs.
+    Lists(CostLists),
+    /// Takes the entries in the exact order of their costs, so that the search
+    /// hardly visits a state twice.
+    Sorted(BinaryHeap<Reverse<(Cost, u32)>>),
+}
+
+impl Queue {
+    /// `lowest` is the lowest cost of an entry.
+    fn new(lowest: Cost) -> Self {
+        Self::Lists(CostLists::new(lowest))
+    }
+
+    fn push(&mut self, state: usize, total: Cost) {
+        match self {
+            Self::Lists(lists) => lists.push(state as u32, total),
+            Self::Sorted(heap) => heap.push(Reverse((total, state as u32))),
+        }
+    }
+
+    fn pop(&mut self) -> Option<(usize, Cost)> {
+        let (state, total) = match self {
+            Self::Lists(lists) => lists.pop()?,
+            Self::Sorted(heap) => {
+                let Reverse((total, state)) = heap.pop()?;
+                (state, total)
+            }
+        };
+        Some((state as usize, total))
+    }
+
+    /// Continues in the exact order of the costs.
+    fn sort(&mut self) {
+        if let Self::Lists(lists) = self {
+            let entries = lists
+                .remaining()
+                .map(|(state, total)| Reverse((total, state)));
+            *self = Self::Sorted(entries.collect());
+        }
+    }
+
+    /// Ends the queue after the entries that can still improve a complete wire.
+    fn finish(&mut self) {
+        match self {
+            Self::Lists(lists) => lists.is_last = true,
+            Self::Sorted(heap) => heap.clear(),
+        }
+    }
+}
+
+/// List of entries for each range of costs. Takes entries of the same range in any
+/// order, which is faster than a heap. The search corrects the costs of states that
+/// it visits too early.
+struct CostLists {
     /// Index of the first entry of each list.
     heads: Vec<u32>,
     entries: Vec<Entry>,
+    /// Index of the first entry that is not in use.
+    free: u32,
     /// Lowest cost of the first list.
     base: Cost,
     /// List with the lowest cost.
@@ -954,76 +1044,93 @@ struct Entry {
     next: u32,
 }
 
-impl Queue {
+impl CostLists {
     /// Costs in one list.
     const WIDTH: Cost = STUB / 4;
-    const LISTS: usize = 256;
+    const COUNT: usize = 256;
     /// Marks the end of a list.
     const END: u32 = u32::MAX;
 
-    /// `lowest` is the lowest cost of an entry.
     fn new(lowest: Cost) -> Self {
         Self {
-            heads: vec![Self::END; Self::LISTS],
+            heads: vec![Self::END; Self::COUNT],
             entries: Vec::with_capacity(1024),
+            free: Self::END,
             base: lowest,
             current: 0,
             is_last: false,
         }
     }
 
-    fn push(&mut self, state: usize, total: Cost) {
+    fn push(&mut self, state: u32, total: Cost) {
         let list = (total.saturating_sub(self.base) / Self::WIDTH) as usize;
         // The last list holds everything beyond the range.
-        let list = list.clamp(self.current, Self::LISTS - 1);
-        self.entries.push(Entry {
-            state: state as u32,
+        let list = list.clamp(self.current, Self::COUNT - 1);
+        let entry = Entry {
+            state,
             total,
             next: self.heads[list],
-        });
-        self.heads[list] = self.entries.len() as u32 - 1;
+        };
+        if let Some(free) = self.entries.get_mut(self.free as usize) {
+            self.heads[list] = self.free;
+            self.free = free.next;
+            *free = entry;
+        } else {
+            self.heads[list] = self.entries.len() as u32;
+            self.entries.push(entry);
+        }
     }
 
-    fn pop(&mut self) -> Option<(usize, Cost)> {
+    fn pop(&mut self) -> Option<(u32, Cost)> {
         loop {
             let head = self.heads[self.current];
             if head != Self::END {
-                let entry = &self.entries[head as usize];
-                self.heads[self.current] = entry.next;
-                return Some((entry.state as usize, entry.total));
+                let entry = &mut self.entries[head as usize];
+                self.heads[self.current] = std::mem::replace(&mut entry.next, self.free);
+                self.free = head;
+                return Some((entry.state, entry.total));
             }
             if self.is_last {
                 return None;
             }
             self.current += 1;
-            if self.current == Self::LISTS - 1 {
+            if self.current == Self::COUNT - 1 {
                 self.spread()?;
             }
         }
     }
 
+    /// Returns the entries that the search can still take.
+    fn remaining(&self) -> impl Iterator<Item = (u32, Cost)> {
+        let end = if self.is_last {
+            self.current + 1
+        } else {
+            Self::COUNT
+        };
+        self.heads[self.current..end]
+            .iter()
+            .flat_map(|&head| self.list(head))
+    }
+
+    fn list(&self, head: u32) -> impl Iterator<Item = (u32, Cost)> {
+        let first = self.entries.get(head as usize);
+        let entries = std::iter::successors(first, |entry| self.entries.get(entry.next as usize));
+        entries.map(|entry| (entry.state, entry.total))
+    }
+
     /// Spreads the entries of the last list over all lists; `None` if there are
     /// none.
     fn spread(&mut self) -> Option<()> {
-        let mut rest = vec![];
-        let mut index = std::mem::replace(&mut self.heads[Self::LISTS - 1], Self::END);
-        while index != Self::END {
-            let entry = &self.entries[index as usize];
-            rest.push((entry.state as usize, entry.total));
-            index = entry.next;
-        }
+        let head = std::mem::replace(&mut self.heads[Self::COUNT - 1], Self::END);
+        let rest: Vec<_> = self.list(head).collect();
         self.entries.clear();
+        self.free = Self::END;
         self.current = 0;
         self.base = rest.iter().map(|(_, total)| *total).min()?;
         for (state, total) in rest {
             self.push(state, total);
         }
         Some(())
-    }
-
-    /// Ends the queue after the entries with costs similar to the current ones.
-    fn finish_bucket(&mut self) {
-        self.is_last = true;
     }
 }
 
@@ -1704,6 +1811,76 @@ mod tests {
             .collect();
         let path = beside_manual(&corners);
         assert!(path.length() < 2_000.0, "{path:?}");
+    }
+
+    /// Returns the visits and states of the search for a wire beside `wires`.
+    fn visits(source: Anchor, target: Anchor, wires: &[Path]) -> (usize, usize) {
+        let request = RouteRequest {
+            source,
+            target,
+            obstacles: &[],
+            wires,
+            pending: &[],
+            previous: None,
+        };
+        let search = Search::new(&request, &MazeRouter::default()).unwrap();
+        let grid = Grid::new(&search, Scope::Near).unwrap();
+        (grid.find(&search).unwrap().visits, grid.states())
+    }
+
+    #[test]
+    fn trunk_with_many_bends_does_not_repeat_visits() {
+        let source = anchor(0.0, 0.0, Side::Right);
+        // Number of bends, length of a step, and largest number of states. The steps
+        // have a line for every second bend on each axis, and the ports a few more.
+        for (bends, step, limit) in [
+            (500, 10.0, 2 * 260 * 260),
+            (500, 1000.0, 2 * 260 * 260),
+            (4000, 10.0, 20_000),
+        ] {
+            let corners: Vec<Point> = (1..=bends)
+                .map(|i: usize| {
+                    Point::new(100.0 + i.div_ceil(2) as f32 * step, (i / 2) as f32 * step)
+                })
+                .collect();
+            let end = *corners.last().unwrap();
+            let first = anchor(end.x + 200.0, end.y, Side::Left);
+            let trunk = Path::through(source, first, &corners, DEFAULT_STUB).unwrap();
+            for y in [0.0, end.y * 0.5, end.y - 100.0] {
+                let target = anchor(end.x + 200.0, y, Side::Left);
+                let (visits, states) = visits(source, target, std::slice::from_ref(&trunk));
+                assert!(states <= limit, "{bends} {step}: {states}");
+                assert!(visits <= states * 11, "{bends} {step}: {visits} {states}");
+            }
+        }
+    }
+
+    #[test]
+    fn queue_takes_every_entry_in_both_orders() {
+        let mut rng = Rng::new(26);
+        for sort_after in [0, 1, 500, usize::MAX] {
+            let mut queue = Queue::new(100);
+            let mut expected: Vec<(usize, Cost)> = vec![];
+            let mut taken = vec![];
+            for i in 0..2_000 {
+                if i == sort_after {
+                    queue.sort();
+                }
+                let entry = (i, 100 + rng.below(1 << 18) as Cost);
+                queue.push(entry.0, entry.1);
+                expected.push(entry);
+                if i % 3 == 0 {
+                    taken.extend(queue.pop());
+                }
+            }
+            let rest = taken.len();
+            taken.extend(std::iter::from_fn(|| queue.pop()));
+            if sort_after < 2_000 {
+                assert!(taken[rest..].is_sorted_by_key(|&(_, total)| total));
+            }
+            taken.sort_unstable();
+            assert_eq!(taken, expected);
+        }
     }
 
     #[test]
