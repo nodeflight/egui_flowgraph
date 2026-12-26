@@ -85,6 +85,16 @@ impl Corner {
         Corner::BottomLeft,
         Corner::BottomRight,
     ];
+
+    /// Returns the corner across the rectangle.
+    pub const fn opposite(self) -> Corner {
+        match self {
+            Corner::TopLeft => Corner::BottomRight,
+            Corner::TopRight => Corner::BottomLeft,
+            Corner::BottomLeft => Corner::TopRight,
+            Corner::BottomRight => Corner::TopLeft,
+        }
+    }
 }
 
 /// Axis-aligned rectangle on the canvas.

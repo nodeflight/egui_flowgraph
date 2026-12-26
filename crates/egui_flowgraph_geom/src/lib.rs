@@ -23,6 +23,7 @@
 //!   from the same output share.
 //! - [`hit_test`] returns the item at a point, and [`enclosed`] the items inside
 //!   a rectangle.
+//! - [`Snapping`] aligns dragged rectangles with other blocks and a grid.
 //! - [`Diagram::can_connect`] decides which ports connect.
 //!
 //! Coordinates are `f32` in units of the application, with `y` growing
@@ -120,6 +121,7 @@ mod router;
 mod routes;
 mod scene;
 mod shape;
+mod snap;
 #[cfg(test)]
 mod testing;
 
@@ -135,3 +137,4 @@ pub use router::{DEFAULT_STUB, RouteRequest, Router, SimpleRouter};
 pub use routes::Routes;
 pub use scene::{Anchor, Connection, EndpointError, PortRef, Scene};
 pub use shape::{Corner, Point, Rect, Vec2};
+pub use snap::{Guide, Snap, Snapping};
