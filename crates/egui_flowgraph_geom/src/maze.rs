@@ -34,6 +34,10 @@ use crate::{
 ///
 /// During a drag, a wire keeps the shape of its
 /// [previous path](RouteRequest::previous) until another one is clearly cheaper.
+///
+/// Every finite coordinate is valid. Where the cost exceeds the range of the search,
+/// from a length of about 2^24 stubs on, or where the diagram has too many lines to
+/// search, the wire gets the shape of a [`SimpleRouter`] or passes through a block.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MazeRouter {
     /// Preferred length of the straight piece at each port, and preferred distance
@@ -109,6 +113,11 @@ impl Router for MazeRouter {
 
 /// Cost of a wire. Integers add up to the same sum in every order, so the result
 /// does not depend on the order of blocks and wires.
+///
+/// Sums saturate at [`CLOSED`], from a length of 2^24 stubs on. A port that far from
+/// the origin has no room for a stub in `f32`, so only wires with high additional
+/// costs or with ends far from each other get there. The search does not take a wire
+/// of that cost, and the caller falls back to a simpler one.
 type Cost = u32;
 
 /// Cost of a length of one stub.
@@ -143,11 +152,22 @@ const NEW_BEND: Cost = STUB * 2;
 /// Fraction of the cost that a wire pays for the trunk that it shares.
 const SHARED: Cost = 4;
 
-/// Edge that no wire takes.
+/// Edge that no wire takes, and cost of a state that no wire reaches.
 const CLOSED: Cost = Cost::MAX;
+
+/// Largest cost of an edge that a wire can take.
+const MAX_OPEN: Cost = CLOSED - 1;
 
 /// Largest number of lines per axis that come from the surroundings of a wire.
 const MAX_LINES: f32 = 64.0;
+
+/// Number of nodes from which a grid leaves out lines at the corners of other wires.
+/// Corners at `n` different places add up to `n * n` nodes.
+const MANY_NODES: usize = 1 << 20;
+
+/// Largest number of nodes of a grid. Limits the memory, and keeps the numbers of
+/// states and queue entries within `u32`.
+const MAX_NODES: usize = 1 << 24;
 
 /// Region that a search covers, and the lines that it uses.
 #[derive(Clone, Copy, PartialEq)]
@@ -255,7 +275,9 @@ impl<'a> Search<'a> {
             return near;
         }
         for scope in [Scope::Gaps, Scope::All] {
-            let grid = Grid::new(self, scope)?;
+            let Some(grid) = Grid::new(self, scope) else {
+                return near;
+            };
             match grid.connection(self)? {
                 Connection::Free => return grid.search(self).or(near),
                 Connection::Enclosed => break,
@@ -326,10 +348,10 @@ impl<'a> Search<'a> {
         wires.filter(move |path| path.source() == source)
     }
 
-    /// Returns the cost of a length.
+    /// Returns the cost of a length. A length alone does not close an edge.
     fn cost(&self, length: f32) -> Cost {
         // The conversion rounds down and limits values out of range.
-        (length * self.scale + 0.5) as Cost
+        ((length * self.scale + 0.5) as Cost).min(MAX_OPEN)
     }
 }
 
@@ -492,10 +514,19 @@ struct Grid {
 }
 
 impl Grid {
+    /// Returns `None` if the grid lacks an end of the wire or is too large.
     fn new(search: &Search<'_>, scope: Scope) -> Option<Self> {
         let surroundings = Surroundings::new(search, scope);
-        let (xs, ys) = surroundings.lines(search, scope);
-        let nodes = xs.len() * ys.len();
+        let nodes = |(xs, ys): &(Lines, Lines)| xs.len().saturating_mul(ys.len());
+        let mut lines = surroundings.lines(search, scope, Rank::Fixed);
+        if nodes(&lines) > MANY_NODES {
+            lines = surroundings.lines(search, scope, Rank::Wire);
+        }
+        let nodes = nodes(&lines);
+        if nodes > MAX_NODES {
+            return None;
+        }
+        let (xs, ys) = lines;
         let mut grid = Self {
             right: vec![0; nodes],
             down: vec![0; nodes],
@@ -878,20 +909,20 @@ impl Grid {
         let points = path.points();
         let exit = cost(search.source.port.position, search.source.end);
         // The last piece belongs to the other input.
-        let end = path.segments().map(|(a, b)| cost(a, b)).sum::<Cost>();
-        let end = end.saturating_sub(exit);
+        let lengths = path.segments().map(|(a, b)| cost(a, b));
+        let end = lengths.fold(0, Cost::saturating_add).saturating_sub(exit);
         let mut before: Cost = 0;
         for (i, (a, b)) in path.segments().enumerate() {
             let segment = Rect::from_corners(a, b);
             let (min, max) = (segment.min(), segment.max());
             let axis = usize::from(min.x == max.x);
-            let bends = i as Cost * BEND / 2;
+            let bends = Cost::try_from(i).map_or(CLOSED, |i| i.saturating_mul(BEND / 2));
             for y in self.ys.within(min.y, max.y) {
                 for x in self.xs.within(min.x, max.x) {
                     let node = self.node(x, y);
-                    let length = before + cost(a, self.point(node));
+                    let length = before.saturating_add(cost(a, self.point(node)));
                     if length >= exit && length <= end {
-                        let cost = length / SHARED + bends;
+                        let cost = (length / SHARED).saturating_add(bends);
                         add(2 * node + axis, cost, &points[..=i]);
                     }
                 }
@@ -1000,7 +1031,7 @@ fn add(cost: &mut Cost, more: Cost) {
     *cost = match (*cost, more) {
         (CLOSED, _) | (_, CLOSED) => CLOSED,
         // An edge does not close by its cost.
-        (cost, more) => cost.saturating_add(more).min(CLOSED - 1),
+        (cost, more) => cost.saturating_add(more).min(MAX_OPEN),
     };
 }
 
@@ -1055,6 +1086,7 @@ impl<'a> Zones<'a> {
                             .cost(overlap * cost)
                             .max(1)
                             .saturating_add(total)
+                            .min(MAX_OPEN)
                     };
                 }
                 costs[k] = total;
@@ -1127,8 +1159,9 @@ impl Surroundings {
         }
     }
 
-    /// Collects the vertical and horizontal lines that a wire can follow.
-    fn lines(&self, search: &Search<'_>, scope: Scope) -> (Lines, Lines) {
+    /// Collects the vertical and horizontal lines that a wire can follow. `corners` is
+    /// the rank of lines through corners of siblings and of the previous path.
+    fn lines(&self, search: &Search<'_>, scope: Scope, corners: Rank) -> (Lines, Lines) {
         let (min, max) = (self.region.min(), self.region.max());
         let mut xs = Candidates::new(min.x, max.x);
         let mut ys = Candidates::new(min.y, max.y);
@@ -1146,11 +1179,11 @@ impl Surroundings {
         add(max, Rank::Block);
         for path in search.siblings() {
             for &corner in path.corners() {
-                add(corner, Rank::Fixed);
+                add(corner, corners);
             }
         }
         for &corner in search.previous_corners() {
-            add(corner, Rank::Fixed);
+            add(corner, corners);
         }
 
         for rect in &self.blocks {
@@ -1603,6 +1636,124 @@ mod tests {
                 if let Some(path) = path {
                     assert_path(&path, request.source, request.target);
                 }
+            }
+        }
+    }
+
+    /// Routes a second wire from the output of a wire with the bends `corners`.
+    fn beside_manual(corners: &[Point]) -> Path {
+        let source = anchor(0.0, 0.0, Side::Right);
+        let first = anchor(400.0, 200.0, Side::Left);
+        let first = Path::through(source, first, corners, DEFAULT_STUB).unwrap();
+        assert!(first.corners().len() >= corners.len());
+        let target = anchor(400.0, 60.0, Side::Left);
+        route(source, target, &[], std::slice::from_ref(&first))
+    }
+
+    #[test]
+    fn far_bends_do_not_overflow_the_cost() {
+        // Costs of a u32 end at 2^28 units with the default stub.
+        for far in [1e7, 1e8, 3e8, 1e12, 1e30, f32::MAX] {
+            let path = beside_manual(&points(&[(100.0, 0.0), (100.0, far), (300.0, far)]));
+            assert!(path.length() < 1_000.0, "{far}: {path:?}");
+        }
+    }
+
+    #[test]
+    fn many_bends_do_not_overflow_the_cost() {
+        let square = points(&[(1e4, 0.0), (1e4, 1e4), (50.0, 1e4), (50.0, 0.0)]);
+        let corners: Vec<Point> = square.iter().copied().cycle().take(40_000).collect();
+        let path = beside_manual(&corners);
+        assert!(path.length() < 1_000.0, "{path:?}");
+    }
+
+    #[test]
+    fn far_blocks_do_not_overflow_the_cost() {
+        for far in [1e6, 1e8, 2e8, 1e12, 1e30] {
+            let size = Vec2::new(40.0, 20.0);
+            let blocks = [
+                rect(0.0, 0.0, 40.0, 20.0),
+                rect(100.0, -40.0, 40.0, 100.0),
+                Rect::from_min_size(Point::new(far, far), size),
+            ];
+            let source = anchor(40.0, 10.0, Side::Right);
+            let near = route(source, anchor(200.0, 10.0, Side::Left), &blocks, &[]);
+            assert!(!crosses(&near, &blocks), "{far}: {near:?}");
+            // A stub does not move a port further away.
+            if far < 2.5e8 {
+                let target = anchor(far, far, Side::Left);
+                let wire = route(source, target, &blocks, std::slice::from_ref(&near));
+                let back = anchor(0.0, 10.0, Side::Left);
+                let from = anchor(far + 40.0, far, Side::Right);
+                route(from, back, &blocks, &[near, wire]);
+            }
+        }
+    }
+
+    #[test]
+    fn many_different_bends_do_not_exhaust_memory() {
+        // Steps down and up again, with corners at different places.
+        let steps = |i: usize| i as f32 * 0.02;
+        let corners: Vec<Point> = (0..20_000_usize)
+            .map(|i| {
+                Point::new(
+                    100.0 + steps(i.div_ceil(2)),
+                    if i % 2 == 0 { 0.0 } else { 100.0 } + steps(i / 2),
+                )
+            })
+            .collect();
+        let path = beside_manual(&corners);
+        assert!(path.length() < 2_000.0, "{path:?}");
+    }
+
+    #[test]
+    fn any_finite_coordinates_terminate() {
+        let mut rng = Rng::new(25);
+        for round in 0..3_000 {
+            // Ordinary numbers beside arbitrary ones, so that wires meet.
+            let number = |rng: &mut Rng| loop {
+                let value = match rng.below(6) {
+                    0 => f32::from_bits((rng.below(1 << 16) << 16 | rng.below(1 << 16)) as u32),
+                    1 => [f32::MAX, f32::MIN, 1e30, -1e30, 3e8, -3e8, 1e6, 0.0][rng.below(8)],
+                    _ => rng.below(60) as f32 * 10.0,
+                };
+                if value.is_finite() {
+                    break value;
+                }
+            };
+            let point = |rng: &mut Rng| Point::new(number(rng), number(rng));
+            let port = |rng: &mut Rng| Anchor {
+                position: point(rng),
+                side: Side::ALL[rng.below(4)],
+            };
+            let source = port(&mut rng);
+            let ports: Vec<Anchor> = (0..6).map(|_| port(&mut rng)).collect();
+            let obstacles: Vec<Rect> = (0..rng.below(6))
+                .map(|_| Rect::from_corners(port(&mut rng).position, port(&mut rng).position))
+                .collect();
+            let stub = [16.0, 1e-3, 1e-40, 1e9, f32::MAX][rng.below(5)];
+            let router = MazeRouter {
+                stub,
+                spacing: [8.0, 1e-40, f32::MAX][rng.below(3)],
+            };
+            let mut wires: Vec<Path> = vec![];
+            for &target in &ports[..3] {
+                let from = [source, ports[5]][rng.below(2)];
+                let bends: Vec<Point> =
+                    (0..rng.below(8)).map(|_| port(&mut rng).position).collect();
+                wires.extend(Path::through(from, target, &bends, DEFAULT_STUB));
+            }
+            let previous = wires.pop();
+            let request = RouteRequest {
+                source,
+                target: ports[3],
+                obstacles: &obstacles,
+                wires: &wires,
+                pending: &ports[4..],
+                previous: previous.as_ref().filter(|_| round % 2 == 0),
+            };
+            if let Some(path) = request.path(&router) {
+                assert_path(&path, request.source, request.target);
             }
         }
     }
