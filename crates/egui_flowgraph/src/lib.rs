@@ -178,6 +178,7 @@
 //! blocks in the same way, for example with `egui_kittest`.
 
 mod appearance;
+mod controls;
 mod edit;
 mod event;
 mod interact;
@@ -192,6 +193,7 @@ pub use egui_flowgraph_geom as geom;
 pub use appearance::{
     Appearance, BlockPainter, DefaultAppearance, ItemState, WirePainter, WireStyle,
 };
+pub use controls::{ViewButton, ViewButtons, ViewControls, ViewItems, ViewPanel};
 pub use event::{Action, Event, EventOf};
 pub use state::{FlowgraphState, Selection};
 pub use view::{Transform, View, Viewport};

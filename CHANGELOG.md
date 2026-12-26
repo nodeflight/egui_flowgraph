@@ -31,3 +31,6 @@ which share one version number. The format follows
   sizes through `Diagram::min_size`.
 - Feature `serde` in both crates, for the view state and for the types that an
   application stores with its model.
+- `egui_flowgraph`: buttons for zoom and fit, as a panel over the canvas
+  (`ViewPanel`) or in a toolbar of the application (`ViewControls`), with
+  replaceable contents (`ViewButtons`).

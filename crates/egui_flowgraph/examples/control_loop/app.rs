@@ -187,18 +187,6 @@ impl App {
                 self.redo();
             }
             ui.separator();
-            if ui.button("Fit").clicked() {
-                self.state.viewport = Viewport::Fit;
-            }
-            if let Viewport::View(view) = self.state.viewport {
-                for (label, factor) in [("Zoom out", 0.8), ("Zoom in", 1.25)] {
-                    if ui.button(label).clicked() {
-                        self.state.viewport = Viewport::View(view.zoomed(factor, view.center()));
-                    }
-                }
-                ui.label(format!("{:.0} %", view.zoom() * 100.0));
-            }
-            ui.separator();
             let selection = &self.state.selection;
             ui.label(format!(
                 "Selected blocks: {}, wires: {}",

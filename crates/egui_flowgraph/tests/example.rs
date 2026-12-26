@@ -16,7 +16,7 @@ use common::{begin_drag, drag};
 
 fn harness(theme: Theme) -> Harness<'static, App> {
     let mut harness = Harness::builder()
-        .with_size(vec2(860.0, 400.0))
+        .with_size(vec2(860.0, 440.0))
         .with_theme(theme)
         .with_pixels_per_point(2.0)
         .with_max_steps(12)

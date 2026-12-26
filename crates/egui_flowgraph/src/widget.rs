@@ -5,14 +5,17 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use egui::accesskit::Action;
 use egui::{AsIdSalt, IdSalt, Response, Role, Sense, Ui, UiBuilder, WidgetInfo, vec2};
 
+use crate::controls::{pointer_on_panel, show_panel};
 use crate::edit::{Edit, Overlay};
-use crate::geom::{BlockOf, DEFAULT_STUB, Diagram, Hit, Router, Scene, SimpleRouter, bounds};
+use crate::geom::{
+    BlockOf, Corner, DEFAULT_STUB, Diagram, Hit, Router, Scene, SimpleRouter, bounds,
+};
 use crate::interact::{Interaction, Outcome, cursor, hovered, resizable_block, select_block};
 use crate::paint::Paint;
 use crate::state::{Drag, Item};
 use crate::{
     Appearance, DefaultAppearance, Event, EventOf, FlowgraphState, ItemState, Transform, View,
-    Viewport,
+    ViewButtons, ViewItems, ViewPanel, Viewport,
 };
 
 /// Size on an axis where the parent has no limit, such as inside a scroll area.
@@ -33,6 +36,8 @@ pub struct Flowgraph<'a, D: Diagram> {
     router: &'a dyn Router,
     grid: Option<f32>,
     keys: bool,
+    view_panel: ViewPanel,
+    view_buttons: Option<&'a ViewButtons<'a>>,
     size: Option<egui::Vec2>,
     id_salt: Option<IdSalt>,
 }
@@ -64,6 +69,11 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
             router: &SimpleRouter { stub: DEFAULT_STUB },
             grid: Some(DEFAULT_GRID),
             keys: true,
+            view_panel: ViewPanel::Shown {
+                corner: Corner::BottomRight,
+                items: ViewItems::ALL,
+            },
+            view_buttons: None,
             size: None,
             id_salt: None,
         }
@@ -103,6 +113,27 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
     /// events with [`Action::event`](crate::Action::event).
     pub const fn keys(mut self, enabled: bool) -> Self {
         self.keys = enabled;
+        self
+    }
+
+    /// Sets the panel with zoom and fit over the canvas, which is at the bottom
+    /// right by default.
+    ///
+    /// [`ViewControls`](crate::ViewControls) places the same buttons elsewhere.
+    ///
+    /// Clicks, drags and scrolling on the panel do not reach the canvas or a
+    /// scroll area around the widget. A drag that began on the canvas continues
+    /// below the panel. In a widget without room for the panel, the zoom level
+    /// disappears first and then the panel.
+    pub const fn view_panel(mut self, panel: ViewPanel) -> Self {
+        self.view_panel = panel;
+        self
+    }
+
+    /// Replaces the contents of the buttons in the panel, for example by icons or
+    /// a translation.
+    pub const fn view_buttons(mut self, buttons: &'a ViewButtons<'a>) -> Self {
+        self.view_buttons = Some(buttons);
         self
     }
 
@@ -166,6 +197,7 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
             router: self.router,
             grid: self.grid,
             keys: self.keys,
+            on_panel: pointer_on_panel(ui, &response),
             state,
             view: &mut view,
         }
@@ -251,6 +283,20 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
                 let origin = transform.to_screen(*origin);
                 paint.marquee(egui::Rect::from_two_pos(origin, pointer));
             }
+        }
+
+        // Exists with and without the panel, so that the automatic ids of the
+        // widgets that follow stay the same.
+        let salt = IdSalt::new(("flowgraph panel", id.value()));
+        let mut panel_ui = ui.new_child(UiBuilder::new().id_salt(salt).max_rect(rect));
+        if is_sized && ui.is_rect_visible(rect) {
+            show_panel(
+                &mut panel_ui,
+                &response,
+                self.view_panel,
+                self.view_buttons,
+                &mut state.viewport,
+            );
         }
 
         FlowgraphResponse {

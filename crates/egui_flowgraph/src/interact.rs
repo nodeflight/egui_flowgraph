@@ -49,6 +49,8 @@ pub(crate) struct Interaction<'a, D: Diagram> {
     pub(crate) grid: Option<f32>,
     /// Keys act on the selection.
     pub(crate) keys: bool,
+    /// The pointer is on the panel with the view controls.
+    pub(crate) on_panel: bool,
     pub(crate) state: &'a mut FlowgraphState<D::BlockId, D::PortId, D::WireId>,
     pub(crate) view: &'a mut View,
 }
@@ -385,7 +387,10 @@ impl<D: Diagram> Interaction<'_, D> {
 
     /// Returns the events of the keys for the selection.
     fn key_actions(&self) -> Vec<EventOf<D>> {
-        if !self.keys || !self.response.hovered() || has_focus(self.ui) {
+        // The panel is part of the widget: after a click on one of its buttons, the
+        // keys work without moving the pointer away.
+        let is_inside = self.response.hovered() || self.on_panel;
+        if !self.keys || !is_inside || has_focus(self.ui) {
             return vec![];
         }
         let actions: Vec<Action> = self.ui.input(|i| {

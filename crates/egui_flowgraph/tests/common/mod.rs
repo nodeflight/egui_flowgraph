@@ -3,6 +3,8 @@
 // Every test file compiles this module and uses a part of it.
 #![allow(dead_code)]
 
+pub mod row;
+
 use egui_flowgraph::egui::{Event as Input, Modifiers, PointerButton, Pos2, Vec2};
 use egui_kittest::Harness;
 

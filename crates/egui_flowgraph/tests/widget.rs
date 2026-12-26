@@ -5,155 +5,16 @@ mod common;
 use std::cell::Cell;
 
 use egui_flowgraph::egui::accesskit::Role;
-use egui_flowgraph::egui::{
-    Event as Input, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2,
-    TouchPhase, Ui, Vec2, vec2,
-};
+use egui_flowgraph::egui::{Event as Input, Key, Modifiers, PointerButton, Pos2, Vec2, vec2};
 use egui_flowgraph::geom::{
-    Block, BlockOf, Diagram, Endpoint, Hit, Orientation, Point, Port, PortRefOf, Rect, Route,
-    RouteRequest, Router, SimpleRouter, Wire, WireOf,
+    Endpoint, Hit, Point, Rect, RouteRequest, Router, SimpleRouter, WireOf,
 };
 use egui_flowgraph::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
+use common::row::{Pane, Row, abc, assert_near, harness, wheel};
 use common::{begin_drag, button, click, double_click, drag};
-
-/// Row of blocks of 60 by 40, 120 apart, each wired to the next.
-struct Row {
-    names: Vec<&'static str>,
-}
-
-impl Row {
-    fn position(index: usize) -> Point {
-        Point::new(index as f32 * 120.0, 0.0)
-    }
-}
-
-impl Diagram for Row {
-    type BlockId = &'static str;
-    type PortId = u8;
-    type WireId = usize;
-    type PortType = ();
-
-    fn blocks(&self) -> impl Iterator<Item = BlockOf<'_, Self>> {
-        self.names.iter().enumerate().map(|(i, &name)| {
-            let ports = [
-                Port::input(0, "in", 0.5, ()),
-                Port::output(1, "out", 0.5, ()),
-            ];
-            let rect = Rect::from_min_size(Self::position(i), geom::Vec2::new(60.0, 40.0));
-            Block::new(name, name, rect, Orientation::Right, ports)
-        })
-    }
-
-    fn wires(&self) -> impl Iterator<Item = WireOf<'_, Self>> {
-        self.names.windows(2).enumerate().map(|(i, pair)| {
-            let ends = (Endpoint::new(pair[0], 1), Endpoint::new(pair[1], 0));
-            Wire::new(i, ends.0, ends.1, Route::Automatic)
-        })
-    }
-
-    fn can_connect(
-        &self,
-        _: PortRefOf<'_, Self>,
-        _: PortRefOf<'_, Self>,
-        _: Option<&usize>,
-    ) -> bool {
-        true
-    }
-}
-
-type RowEvent = EventOf<Row>;
-
-/// One widget with everything that it reported.
-struct Pane {
-    row: Row,
-    state: FlowgraphState<&'static str, u8, usize>,
-    events: Vec<RowEvent>,
-    hovered: Option<geom::HitOf<Row>>,
-    transform: Option<Transform>,
-}
-
-impl Pane {
-    fn new(names: &[&'static str]) -> Self {
-        Self {
-            row: Row {
-                names: names.to_vec(),
-            },
-            state: FlowgraphState::default(),
-            events: vec![],
-            hovered: None,
-            transform: None,
-        }
-    }
-
-    fn show(&mut self, ui: &mut Ui) {
-        self.show_with(ui, |widget| widget);
-    }
-
-    fn show_with(
-        &mut self,
-        ui: &mut Ui,
-        configure: impl for<'a> FnOnce(Flowgraph<'a, Row>) -> Flowgraph<'a, Row>,
-    ) {
-        let output = configure(Flowgraph::new(&self.row, &mut self.state)).show(ui);
-        self.events.extend(output.events);
-        self.hovered = output.hovered;
-        self.transform = Some(output.transform);
-    }
-
-    fn screen(&self, x: f32, y: f32) -> Pos2 {
-        let transform = self.transform.expect("the widget was shown");
-        transform.to_screen(Point::new(x, y))
-    }
-
-    fn view(&self) -> View {
-        match self.state.viewport {
-            Viewport::View(view) => view,
-            Viewport::Fit => panic!("the widget was shown"),
-        }
-    }
-
-    fn selected(&self) -> (Vec<&'static str>, Vec<usize>) {
-        let mut blocks: Vec<_> = self.state.selection.blocks().copied().collect();
-        let mut wires: Vec<_> = self.state.selection.wires().copied().collect();
-        blocks.sort_unstable();
-        wires.sort_unstable();
-        (blocks, wires)
-    }
-}
-
-fn harness(names: &[&'static str]) -> Harness<'static, Pane> {
-    let mut harness = Harness::builder()
-        .with_size(vec2(600.0, 300.0))
-        .build_ui_state(|ui, pane: &mut Pane| pane.show(ui), Pane::new(names));
-    harness.run();
-    harness
-}
-
-fn abc() -> Harness<'static, Pane> {
-    harness(&["A", "B", "C"])
-}
-
-fn wheel<S>(h: &mut Harness<'_, S>, delta: Vec2, modifiers: Modifiers) {
-    h.event_modifiers(
-        Input::MouseWheel {
-            unit: MouseWheelUnit::Point,
-            delta,
-            phase: TouchPhase::Move,
-            source: MouseWheelSource::Unknown,
-            modifiers,
-        },
-        modifiers,
-    );
-    h.run_steps(20);
-}
-
-#[track_caller]
-fn assert_near(a: Pos2, b: Pos2) {
-    assert!((a - b).length() < 0.05, "{a:?} {b:?}");
-}
 
 #[test]
 fn first_frame_fits_the_diagram() {
