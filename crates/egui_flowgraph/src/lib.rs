@@ -104,17 +104,16 @@
 //!             // Places to show parameters and a menu.
 //!             Event::Open { .. } | Event::ContextMenu { .. } => {}
 //!
-//!             Event::Move { blocks, offset, wires } => {
+//!             Event::Move { blocks, offset, routes } => {
 //!                 for id in blocks {
 //!                     self.edit(id, |node| node.rect = node.rect.translated(offset));
 //!                 }
-//!                 for (id, link) in &mut self.links {
-//!                     if wires.contains(id) {
-//!                         link.bends.iter_mut().for_each(|bend| *bend = *bend + offset);
-//!                     }
-//!                 }
+//!                 self.set_routes(routes);
 //!             }
-//!             Event::Resize { block, rect } => self.edit(block, |node| node.rect = rect),
+//!             Event::Resize { block, rect, routes } => {
+//!                 self.edit(block, |node| node.rect = rect);
+//!                 self.set_routes(routes);
+//!             }
 //!             Event::Rotate { blocks } => {
 //!                 for id in blocks {
 //!                     self.edit(id, |node| {
@@ -159,6 +158,12 @@
 //!
 //!     fn set_bends(&mut self, id: u32, bends: Vec<Point>) {
 //!         self.links.get_mut(&id).map(|link| link.bends = bends);
+//!     }
+//!
+//!     fn set_routes(&mut self, routes: Vec<RouteChange<u32>>) {
+//!         for RouteChange { wire, bends } in routes {
+//!             self.set_bends(wire, bends);
+//!         }
 //!     }
 //! }
 //!
@@ -260,8 +265,8 @@
 //! | [`SelectionChanged`](Event::SelectionChanged) | Updates what depends on the selection |
 //! | [`Open`](Event::Open) | Shows the content or the parameters of the block |
 //! | [`ContextMenu`](Event::ContextMenu) | Keeps the target for the menu that it shows |
-//! | [`Move`](Event::Move) | Adds the offset to the blocks, and to the bends of the listed wires |
-//! | [`Resize`](Event::Resize) | Stores the rectangle |
+//! | [`Move`](Event::Move) | Adds the offset to the blocks, and stores the bends of the listed wires |
+//! | [`Resize`](Event::Resize) | Stores the rectangle, and the bends of the listed wires |
 //! | [`Rotate`](Event::Rotate) | Applies [`Orientation::rotated`](geom::Orientation::rotated) and [`Rect::rotated`](geom::Rect::rotated) to each block |
 //! | [`Flip`](Event::Flip) | Applies [`Orientation::flipped`](geom::Orientation::flipped) to each block |
 //! | [`Delete`](Event::Delete) | Removes the blocks and wires, and all other wires of the blocks |
@@ -273,6 +278,38 @@
 //!
 //! Menus and toolbars create the same events: [`Action::event`] for the actions
 //! that have a key, and the variants of [`Event`] for all others.
+//!
+//! # Manual bends
+//!
+//! The user places bends by dragging wire segments. They are fixed points on the
+//! canvas: when a block moves, the ends of its wires stretch and the bends stay.
+//! Bends change with blocks in two cases, and
+//! [`Move`](Event::Move) and [`Resize`](Event::Resize) list the new bends of the
+//! wires concerned:
+//!
+//! - Both ends of a wire moved. The bends move along.
+//! - A port moved past a part of its wire, so that the wire would turn back to a
+//!   bend, cross itself or run through the moved block. The wire loses the bends
+//!   next to that port, and the others stay. Without a useful bend, its route
+//!   becomes automatic. [`Scene::simplified_routes`](geom::Scene::simplified_routes)
+//!   defines the rule.
+//!
+//! The preview starts from the stored bends in every frame, so a block that
+//! returns before the end of the drag gets its original wire back.
+//!
+//! [`Rotate`](Event::Rotate) and [`Flip`](Event::Flip) move ports as well, but
+//! list no bends. The application calls the same function after the change:
+//!
+//! ```
+//! use egui_flowgraph::geom::{DEFAULT_STUB, Diagram, RouteChange, Scene};
+//!
+//! /// Returns the bends to store after blocks turned.
+//! fn after_turn<D: Diagram>(before: &D, after: &D) -> Vec<RouteChange<D::WireId>> {
+//!     Scene::new(after).simplified_routes(&Scene::new(before), DEFAULT_STUB)
+//! }
+//! ```
+//!
+//! With another router, its [`stub`](geom::Router::stub) replaces `DEFAULT_STUB`.
 //!
 //! # Appearance
 //!

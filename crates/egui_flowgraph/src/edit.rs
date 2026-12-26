@@ -9,7 +9,8 @@ use egui::CursorIcon;
 
 use crate::geom::{
     Anchor, Connection, Corner, Diagram, Direction, EndpointOf, Guide, Path, Point, PortRefOf,
-    Rect, Route, RouteRequest, Router, Scene, Side, Snapping, Vec2, WireOf, nearest_port,
+    Rect, Route, RouteChange, RouteRequest, Router, Scene, Side, Snapping, Vec2, WireOf,
+    nearest_port,
 };
 use crate::state::{Gesture, WireEnd};
 use crate::{Event, EventOf, Selection};
@@ -136,15 +137,29 @@ impl<'a, D: Diagram> EditContext<'a, D> {
             guides = snap.guides;
         }
         let event = (offset != Vec2::default()).then(|| {
-            let wires = self.scene.wires().iter().filter(|wire| {
-                matches!(wire.route, Route::Manual(_))
-                    && is_moving(&wire.source.block)
-                    && is_moving(&wire.target.block)
-            });
+            // Wires inside the group keep their shape.
+            let mut routes: Vec<_> = self
+                .scene
+                .wires()
+                .iter()
+                .filter(|wire| is_moving(&wire.source.block) && is_moving(&wire.target.block))
+                .filter_map(|wire| match &wire.route {
+                    Route::Automatic => None,
+                    Route::Manual(bends) => Some(RouteChange {
+                        wire: wire.id.clone(),
+                        bends: bends.points().iter().map(|&bend| bend + offset).collect(),
+                    }),
+                })
+                .collect();
+            let rects = moving
+                .iter()
+                .map(|block| (&block.id, block.rect.translated(offset)));
+            let simplified = self.simplified_routes(rects, &routes);
+            routes.extend(simplified);
             Event::Move {
                 blocks: moving.iter().map(|block| block.id.clone()).collect(),
                 offset,
-                wires: wires.map(|wire| wire.id.clone()).collect(),
+                routes,
             }
         });
         Some(Edit {
@@ -181,10 +196,33 @@ impl<'a, D: Diagram> EditContext<'a, D> {
             event: (offset != Vec2::default() && rect != start).then(|| Event::Resize {
                 block: id.clone(),
                 rect,
+                routes: self.simplified_routes([(id, rect)], &[]),
             }),
             overlay: Overlay::Guides(guides),
             cursor: corner_cursor(corner),
         })
+    }
+
+    /// Returns the wires that get simpler when blocks take new rectangles.
+    ///
+    /// The scene of the context is the one before the drag, so the result does
+    /// not depend on the way of the pointer. Wires in `shifted` are left out.
+    fn simplified_routes<'i>(
+        &self,
+        rects: impl IntoIterator<Item = (&'i D::BlockId, Rect)>,
+        shifted: &[RouteChange<D::WireId>],
+    ) -> Vec<RouteChange<D::WireId>>
+    where
+        D::BlockId: 'i,
+    {
+        let mut after = Scene::new(self.scene.diagram());
+        for (id, rect) in rects {
+            after.set_rect(id, rect);
+        }
+        for change in shifted {
+            after.take_wire(&change.wire);
+        }
+        after.simplified_routes(self.scene, self.router.stub())
     }
 
     fn drag_segment(&self, grabbed: Point, id: &D::WireId, segment: usize) -> Option<Edit<D>> {
@@ -319,23 +357,22 @@ impl<D: Diagram> Edit<D> {
             Some(Event::Move {
                 blocks,
                 offset,
-                wires,
+                routes,
             }) => {
                 for id in blocks {
                     if let Some(rect) = scene.block(id).map(|block| block.rect) {
                         scene.set_rect(id, rect.translated(*offset));
                     }
                 }
-                for id in wires {
-                    if let Some(Route::Manual(bends)) = scene.wire(id).map(|wire| &wire.route) {
-                        let bends = bends.points().iter().map(|&bend| bend + *offset);
-                        let route = Route::from_bends(bends.collect::<Vec<_>>());
-                        scene.set_route(id, route);
-                    }
-                }
+                set_routes(scene, routes);
             }
-            Some(Event::Resize { block, rect }) => {
+            Some(Event::Resize {
+                block,
+                rect,
+                routes,
+            }) => {
                 scene.set_rect(block, *rect);
+                set_routes(scene, routes);
             }
             Some(Event::SetRoute { wire, bends }) => {
                 scene.set_route(wire, Route::from_bends(bends.clone()));
@@ -362,6 +399,12 @@ impl<D: Diagram> Edit<D> {
             Overlay::Wiring(wiring) => Some(wiring),
             Overlay::Guides(_) => None,
         }
+    }
+}
+
+fn set_routes<D: Diagram>(scene: &mut Scene<'_, D>, routes: &[RouteChange<D::WireId>]) {
+    for RouteChange { wire, bends } in routes {
+        scene.set_route(wire, Route::from_bends(bends.clone()));
     }
 }
 

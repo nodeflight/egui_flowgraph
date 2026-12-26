@@ -4,9 +4,9 @@
 mod app;
 mod common;
 
-use egui_flowgraph::Selection;
 use egui_flowgraph::egui::{Key, Modifiers, PointerButton, Pos2, Theme, vec2};
-use egui_flowgraph::geom::{Endpoint, Orientation};
+use egui_flowgraph::geom::{self, Endpoint, Orientation, Point, Rect};
+use egui_flowgraph::{Selection, Viewport};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
@@ -152,4 +152,69 @@ fn context_menu_changes_the_model() {
     assert!(h.state().model.element(6).is_none());
     assert_eq!(h.state().model.links.len(), 6);
     assert!(h.query_by_label("Sensor").is_none());
+}
+
+/// Ids of the block `Reset` and of its wire to the integrator.
+const RESET: BlockId = 4;
+const RESET_WIRE: u32 = 3;
+
+/// Drags the block `Reset` by canvas units.
+fn drag_reset(h: &mut Harness<'_, App>, x: f32, y: f32) {
+    // The diagram has the same scale in both directions.
+    let gain = h.get_by_label("Gain: out").rect().center().x;
+    let plant = h.get_by_label("Plant: in").rect().center().x;
+    let scale = (plant - gain) / (525.0 - 315.0);
+    let block = h.get_by_label("Reset").rect().center();
+    drag(h, PointerButton::Primary, block, vec2(x, y) * scale);
+}
+
+#[test]
+fn wire_does_not_loop_back_to_obsolete_bends() {
+    let mut h = harness(Theme::Light);
+    let size = geom::Vec2::new(70.0, 34.0);
+    let app = h.state_mut();
+    app.model.element_mut(RESET).unwrap().rect =
+        Rect::from_min_size(Point::new(260.0, -80.0), size);
+    // The user moved the horizontal segment to y = -10.
+    let bends = vec![Point::new(295.0, -10.0), Point::new(420.0, -10.0)];
+    app.model.set_bends(RESET_WIRE, bends.clone());
+    app.state.viewport = Viewport::Fit;
+    h.run();
+    let original = h.state().model.clone();
+
+    // Straight above the integrator, below the segment.
+    drag_reset(&mut h, 125.0, 80.0);
+    let reset = h.state().model.element(RESET).unwrap().rect;
+    assert_eq!(reset.center(), Point::new(420.0, 17.0));
+    assert!(!h.state().model.has_bends(RESET_WIRE));
+
+    // One undo step restores both the block and the bends.
+    h.get_by_label("Undo").click();
+    h.run();
+    assert_eq!(h.state().model, original);
+    h.get_by_label("Redo").click();
+    h.run();
+
+    // A second drag does not bring the bends back.
+    drag_reset(&mut h, -125.0, -80.0);
+    let model = &h.state().model;
+    assert_eq!(model.elements, original.elements);
+    assert!(!model.has_bends(RESET_WIRE));
+}
+
+#[test]
+fn flipped_block_drops_obsolete_bends() {
+    let mut h = harness(Theme::Light);
+    let bends = vec![Point::new(420.0, 60.0), Point::new(380.0, 60.0)];
+    h.state_mut().model.set_bends(RESET_WIRE, bends);
+    h.state_mut().state.selection = Selection::new([RESET], []);
+    let original = h.state().model.clone();
+    let block = h.get_by_label("Reset").rect().center();
+    h.hover_at(block);
+    h.key_press(Key::F);
+    h.run();
+    assert!(!h.state().model.has_bends(RESET_WIRE));
+    h.get_by_label("Undo").click();
+    h.run();
+    assert_eq!(h.state().model, original);
 }

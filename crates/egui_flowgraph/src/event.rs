@@ -5,7 +5,7 @@ use std::hash::Hash;
 use egui::Key;
 
 use crate::Selection;
-use crate::geom::{Diagram, Endpoint, Hit, Point, Rect, Vec2};
+use crate::geom::{Diagram, Endpoint, Hit, Point, Rect, RouteChange, Vec2};
 
 /// Action of the user. Each action gives one event, when it is finished.
 ///
@@ -43,29 +43,44 @@ pub enum Event<B, P, W> {
     },
     /// The user dragged the selected blocks.
     ///
-    /// The application adds `offset` to the rectangles of `blocks` and to the
-    /// bends of `wires`.
+    /// The application adds `offset` to the rectangles of `blocks` and stores the
+    /// bends in `routes`, as one undo step.
     Move {
         /// Ids of the moved blocks, in drawing order.
         blocks: Vec<B>,
         /// Movement on the canvas, never zero.
         offset: Vec2,
-        /// Ids of the wires with manual bends whose two ends moved. The bends of
-        /// all other wires stay.
-        wires: Vec<W>,
+        /// Wires whose manual bends change. The bends of all other wires stay.
+        ///
+        /// If both ends of a wire moved, its bends moved with them. If one end
+        /// moved past a part of the wire, the obsolete bends are gone, by the
+        /// rule of [`Scene::simplified_routes`](crate::geom::Scene::simplified_routes).
+        /// An empty list makes the route automatic.
+        routes: Vec<RouteChange<W>>,
     },
     /// The user dragged a corner of a block.
+    ///
+    /// The application stores the rectangle and the bends in `routes`, as one
+    /// undo step.
     Resize {
         /// Id of the block.
         block: B,
         /// New rectangle of the block.
         rect: Rect,
+        /// Wires whose manual bends became obsolete, as in
+        /// [`Move`](Event::Move).
+        routes: Vec<RouteChange<W>>,
     },
     /// The user rotated the selected blocks, each about its centre.
     ///
     /// The application replaces the orientation by
     /// [`Orientation::rotated`](crate::geom::Orientation::rotated) and the
     /// rectangle by [`Rect::rotated`].
+    ///
+    /// The event has no routes. The application passes the scenes before and
+    /// after the change to
+    /// [`Scene::simplified_routes`](crate::geom::Scene::simplified_routes) to
+    /// remove bends that became obsolete.
     Rotate {
         /// Ids of the blocks, in no particular order.
         blocks: Vec<B>,
@@ -74,6 +89,7 @@ pub enum Event<B, P, W> {
     ///
     /// The application replaces the orientation by
     /// [`Orientation::flipped`](crate::geom::Orientation::flipped).
+    /// Bends can become obsolete as in [`Rotate`](Event::Rotate).
     Flip {
         /// Ids of the blocks, in no particular order.
         blocks: Vec<B>,

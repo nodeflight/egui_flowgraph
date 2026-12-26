@@ -4,7 +4,7 @@ mod history;
 pub mod model;
 mod symbols;
 
-use egui_flowgraph::geom::{Endpoint, Hit};
+use egui_flowgraph::geom::{DEFAULT_STUB, Endpoint, Hit, Scene};
 use egui_flowgraph::{Action, Event, Flowgraph, FlowgraphState, Viewport, egui};
 
 use history::{Change, History};
@@ -74,11 +74,21 @@ impl App {
             Event::Move {
                 blocks,
                 offset,
-                wires,
-            } => self.change(|model| model.translate(&blocks, &wires, offset)),
-            Event::Resize { block, rect } => self.change(|model| model.resize(block, rect)),
-            Event::Rotate { blocks } => self.change(|model| model.rotate(&blocks)),
-            Event::Flip { blocks } => self.change(|model| model.flip(&blocks)),
+                routes,
+            } => self.change(|model| {
+                model.translate(&blocks, offset);
+                model.set_routes(routes);
+            }),
+            Event::Resize {
+                block,
+                rect,
+                routes,
+            } => self.change(|model| {
+                model.resize(block, rect);
+                model.set_routes(routes);
+            }),
+            Event::Rotate { blocks } => self.turn(|model| model.rotate(&blocks)),
+            Event::Flip { blocks } => self.turn(|model| model.flip(&blocks)),
             Event::Delete { blocks, wires } => self.change(|model| model.remove(&blocks, &wires)),
 
             Event::Connect { source, target } => self.change(|model| model.connect(source, target)),
@@ -97,6 +107,17 @@ impl App {
     fn change<R>(&mut self, change: impl FnOnce(&mut ControlLoop) -> R) {
         self.history.record(Change::Command, self.model.clone());
         change(&mut self.model);
+    }
+
+    /// Changes the orientation of blocks, and removes the bends that this makes
+    /// obsolete.
+    fn turn(&mut self, turn: impl FnOnce(&mut ControlLoop)) {
+        let before = self.model.clone();
+        self.change(|model| {
+            turn(model);
+            let routes = Scene::new(model).simplified_routes(&Scene::new(&before), DEFAULT_STUB);
+            model.set_routes(routes);
+        });
     }
 
     fn undo(&mut self) {

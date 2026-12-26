@@ -10,7 +10,7 @@ use egui_flowgraph::egui::{
 };
 use egui_flowgraph::geom::{
     Block, BlockOf, Diagram, Endpoint, Orientation, Path, Point, Port, PortRefOf, Rect, Route,
-    Wire, WireOf,
+    RouteChange, Wire, WireOf,
 };
 use egui_flowgraph::*;
 use egui_kittest::Harness;
@@ -99,6 +99,12 @@ impl Model {
         self.links.iter_mut().find(|link| link.id == id).unwrap()
     }
 
+    fn set_routes(&mut self, routes: Vec<RouteChange<u32>>) {
+        for RouteChange { wire, bends } in routes {
+            self.link(wire).bends = bends;
+        }
+    }
+
     fn apply(&mut self, event: &PaneEvent) {
         let mut change = |ids: &[Id], change: &dyn Fn(&mut Node)| {
             let nodes = self.nodes.iter_mut();
@@ -109,17 +115,18 @@ impl Model {
             Event::Move {
                 blocks,
                 offset,
-                wires,
+                routes,
             } => {
                 change(&blocks, &|node| node.rect = node.rect.translated(offset));
-                for id in wires {
-                    for bend in &mut self.link(id).bends {
-                        *bend = *bend + offset;
-                    }
-                }
+                self.set_routes(routes);
             }
-            Event::Resize { block, rect } => {
+            Event::Resize {
+                block,
+                rect,
+                routes,
+            } => {
                 change(&[block], &|node| node.rect = rect);
+                self.set_routes(routes);
             }
             Event::Rotate { blocks } => {
                 change(&blocks, &|node| {
@@ -346,11 +353,22 @@ fn select(h: &mut Test, blocks: &[Id], wires: &[u32]) {
     h.run();
 }
 
-fn moved(blocks: &[Id], x: f32, y: f32, wires: &[u32]) -> PaneEvent {
+/// Wire and the coordinates of its bends.
+type Bends<'a> = (u32, &'a [(f32, f32)]);
+
+fn changes(routes: &[Bends<'_>]) -> Vec<RouteChange<u32>> {
+    let change = |&(wire, bends): &Bends<'_>| RouteChange {
+        wire,
+        bends: bends.iter().map(|&(x, y)| point(x, y)).collect(),
+    };
+    routes.iter().map(change).collect()
+}
+
+fn moved(blocks: &[Id], x: f32, y: f32, routes: &[Bends<'_>]) -> PaneEvent {
     Event::Move {
         blocks: blocks.to_vec(),
         offset: geom::Vec2::new(x, y),
-        wires: wires.to_vec(),
+        routes: changes(routes),
     }
 }
 
@@ -377,7 +395,8 @@ fn drag_moves_all_selected_blocks_and_their_bends() {
     select(&mut h, &["A", "B"], &[]);
     drag_by(&mut h, (230.0, 20.0), (0.0, 78.0));
     // Only the ends of wire 0 both move.
-    assert_eq!(h.state().events, [moved(&["A", "B"], 0.0, 80.0, &[0])]);
+    let shifted = [(0, &[(100.0, 100.0), (100.0, 90.0)][..])];
+    assert_eq!(h.state().events, [moved(&["A", "B"], 0.0, 80.0, &shifted)]);
     let model = &mut h.state_mut().model;
     assert_eq!(
         model.link(0).bends,
@@ -387,6 +406,116 @@ fn drag_moves_all_selected_blocks_and_their_bends() {
         model.link(1).bends,
         [point(300.0, 20.0), point(300.0, 10.0)]
     );
+}
+
+/// Gives wire 0 a detour below: A at the left, B at the right.
+fn detour() -> Test {
+    let mut h = harness();
+    h.state_mut().model.link(0).bends = vec![
+        point(80.0, 20.0),
+        point(80.0, 100.0),
+        point(180.0, 100.0),
+        point(180.0, 10.0),
+    ];
+    h.run();
+    h
+}
+
+#[test]
+fn block_that_passes_a_bend_simplifies_the_wire() {
+    // Within the first part, and past all bends.
+    for (from, by, expected) in [
+        (
+            (30.0, 20.0),
+            (40.0, 0.0),
+            &[(116.0, 20.0), (116.0, 100.0), (180.0, 100.0), (180.0, 10.0)][..],
+        ),
+        ((30.0, 20.0), (40.0, 80.0), &[(180.0, 100.0), (180.0, 10.0)]),
+        ((30.0, 20.0), (160.0, -60.0), &[]),
+    ] {
+        let mut h = detour();
+        drag_by(&mut h, from, by);
+        let routes = [(0, expected)];
+        assert_eq!(h.state().events, [moved(&["A"], by.0, by.1, &routes)]);
+        assert_eq!(h.state().model.links[0].bends, changes(&routes)[0].bends);
+    }
+    // At the input.
+    let mut h = detour();
+    drag_by(&mut h, (230.0, 20.0), (-40.0, 0.0));
+    let routes = [(
+        0,
+        &[(80.0, 20.0), (80.0, 100.0), (144.0, 100.0), (144.0, 10.0)][..],
+    )];
+    assert_eq!(h.state().events, [moved(&["B"], -40.0, 0.0, &routes)]);
+}
+
+#[test]
+fn small_moves_keep_the_detour() {
+    for (from, by, block) in [
+        ((30.0, 20.0), (0.0, 20.0), "A"),
+        ((30.0, 20.0), (-20.0, -40.0), "A"),
+        ((230.0, 20.0), (20.0, 60.0), "B"),
+    ] {
+        let mut h = detour();
+        drag_by(&mut h, from, by);
+        assert_eq!(h.state().events, [moved(&[block], by.0, by.1, &[])]);
+    }
+}
+
+#[test]
+fn bends_return_within_a_drag_but_not_after_it() {
+    let mut h = detour();
+    let before = h.state().picture.clone();
+    let original = h.state().model.clone();
+    select(&mut h, &["A"], &[]);
+    begin(&mut h, (30.0, 20.0), (160.0, -60.0));
+    assert_ne!(h.state().picture, before);
+    let start = screen(&h, 30.0, 20.0);
+    h.hover_at(start);
+    h.step();
+    assert_eq!(h.state().picture, before);
+    release(&mut h, (30.0, 20.0));
+    assert!(h.state().events.is_empty());
+    assert_eq!(h.state().model, original);
+
+    drag_by(&mut h, (30.0, 20.0), (160.0, -60.0));
+    drag_by(&mut h, (190.0, -40.0), (-160.0, 60.0));
+    let events = &h.state().events;
+    assert_eq!(events[1], moved(&["A"], -160.0, 60.0, &[]));
+    assert_eq!(h.state().model.nodes, original.nodes);
+    assert!(h.state().model.links[0].bends.is_empty());
+}
+
+#[test]
+fn group_moves_shift_and_simplify() {
+    let mut h = detour();
+    let bends = vec![point(300.0, 20.0), point(300.0, 10.0)];
+    h.state_mut().model.link(1).bends = bends;
+    select(&mut h, &["A", "B"], &[]);
+    // Wire 0 lies inside the group, and wire 1 leaves it.
+    drag_by(&mut h, (30.0, 20.0), (60.0, 80.0));
+    let shifted = [
+        (140.0, 100.0),
+        (140.0, 180.0),
+        (240.0, 180.0),
+        (240.0, 90.0),
+    ];
+    let expected = moved(&["A", "B"], 60.0, 80.0, &[(0, &shifted), (1, &[])]);
+    assert_eq!(h.state().events, [expected]);
+}
+
+#[test]
+fn resizing_past_a_bend_simplifies_the_wire() {
+    let mut h = detour();
+    select(&mut h, &["A"], &[]);
+    drag_by(&mut h, (60.0, 40.0), (40.0, 0.0));
+    let bends = [(116.0, 20.0), (116.0, 100.0), (180.0, 100.0), (180.0, 10.0)];
+    let expected = Event::Resize {
+        block: "A",
+        rect: rect(0.0, 0.0, 100.0, 40.0),
+        routes: changes(&[(0, &bends)]),
+    };
+    assert_eq!(h.state().events, [expected]);
 }
 
 #[test]
@@ -547,6 +676,7 @@ fn corner_resizes_the_selected_block() {
     let expected = Event::Resize {
         block: "A",
         rect: rect(0.0, 0.0, 100.0, 80.0),
+        routes: vec![],
     };
     assert_eq!(h.state().events, [expected]);
 

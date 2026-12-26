@@ -14,7 +14,8 @@ can move.
 - **Editing:** move, resize, rotate, flip, connect, reconnect and delete, with a
   preview during the drag and one event per action, which suits undo.
 - **Wires:** automatic orthogonal routes, segments that the user drags into
-  place, and junction dots where wires from one output separate.
+  place, and junction dots where wires from one output separate. A wire drops
+  bends that a moved block makes obsolete.
 - **Typed ports:** the application decides which ports connect. The widget marks
   the allowed targets while the user draws a wire.
 - **Snapping** to the edges and centres of other blocks, and to a grid.

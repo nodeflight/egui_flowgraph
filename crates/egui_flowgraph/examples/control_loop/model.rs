@@ -224,18 +224,10 @@ impl ControlLoop {
         }
     }
 
-    /// Moves elements, and the bends of links.
-    pub fn translate(&mut self, elements: &[BlockId], links: &[WireId], offset: Vec2) {
+    pub fn translate(&mut self, elements: &[BlockId], offset: Vec2) {
         for &id in elements {
             if let Some(element) = self.element_mut(id) {
                 element.rect = element.rect.translated(offset);
-            }
-        }
-        for &id in links {
-            if let Some(link) = self.link_mut(id) {
-                for bend in &mut link.bends {
-                    *bend = *bend + offset;
-                }
             }
         }
     }
@@ -281,6 +273,12 @@ impl ControlLoop {
     pub fn set_bends(&mut self, id: WireId, bends: Vec<Point>) {
         if let Some(link) = self.link_mut(id) {
             link.bends = bends;
+        }
+    }
+
+    pub fn set_routes(&mut self, routes: Vec<RouteChange<WireId>>) {
+        for RouteChange { wire, bends } in routes {
+            self.set_bends(wire, bends);
         }
     }
 

@@ -18,6 +18,8 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
 - Editing with a preview and one `Event` per action: move, resize, rotate, flip,
   delete, connect, reconnect, disconnect, and routes placed by the user. `Action`
   gives menus and toolbars the events of the keys.
+- Wires that drop bends which a moved or resized block makes obsolete. The events
+  `Move` and `Resize` list the new bends of all wires that they change.
 - Events for double-click and context menu.
 - Trait `Appearance` for block symbols, wire styles and wire decorations.
 - Buttons for zoom and fit, as a panel over the canvas (`ViewPanel`) or in a
@@ -36,5 +38,6 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
   snapping to blocks and grid.
 - Preview of edits through `Scene::set_rect`, `Scene::set_route` and
   `Scene::take_wire`.
+- Removal of obsolete bends through `Scene::simplified_routes`.
 - SVG export through `render_svg`, with symbols and wire styles from `SvgStyle`.
 - Feature `serde` for the types that an application stores with its model.
