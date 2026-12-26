@@ -29,6 +29,9 @@
 //!   rectangle around the diagram.
 //! - [`wires_between`] returns the wires that can be copied with a set of blocks.
 //! - [`Snapping`] aligns dragged rectangles with other blocks and a grid.
+//! - [`Scene::free_offset`] finds the nearest free place for a group of new
+//!   blocks. [`Scene::align`] and [`Scene::distribute`] return a [`BlockMove`]
+//!   for each block that has to move.
 //! - [`Scene::set_rect`], [`Scene::set_route`] and [`Scene::take_wire`] change
 //!   the listing of one frame, to preview an edit before the application applies
 //!   it.
@@ -129,6 +132,7 @@
 //! # Ok::<(), EndpointError<u32, &'static str>>(())
 //! ```
 
+mod arrange;
 mod hit;
 mod junctions;
 mod maze;
@@ -136,6 +140,7 @@ mod model;
 mod names;
 mod orientation;
 mod path;
+mod place;
 mod router;
 mod routes;
 mod scene;
@@ -146,6 +151,7 @@ mod svg;
 #[cfg(test)]
 mod testing;
 
+pub use arrange::{Alignment, BlockMove};
 pub use hit::{Enclosed, Hit, HitOf, bounds, enclosed, hit_test, nearest_port};
 pub use junctions::{Junction, Stroke, Trunks};
 pub use maze::MazeRouter;
@@ -161,7 +167,7 @@ pub use routes::Routes;
 pub use scene::{Anchor, Connection, EndpointError, PORT_MARK_LENGTH, PortRef, Scene};
 pub use shape::{Corner, Point, Rect, Vec2};
 pub use simplify::RouteChange;
-pub use snap::{Guide, Snap, Snapping};
+pub use snap::{Axis, Guide, Snap, Snapping};
 pub use svg::{
     BlockBody, DefaultStyle, SvgElements, SvgStyle, WireStyle, escape_xml, render_svg,
     svg_port_names, svg_text_width,

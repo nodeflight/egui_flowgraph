@@ -209,15 +209,6 @@ impl ControlLoop {
         }
     }
 
-    /// Returns the centre of the rectangle around all elements; `None` without
-    /// elements.
-    pub fn center(&self) -> Option<Point> {
-        let rects = self.elements.iter().map(|e| e.rect);
-        rects
-            .reduce(|a, b| a.union(&b))
-            .map(|around| around.center())
-    }
-
     /// Adds the contents of `part`, moved by `offset`, and returns the new ids of
     /// its elements.
     pub fn insert(&mut self, part: Self, offset: Vec2) -> Vec<BlockId> {

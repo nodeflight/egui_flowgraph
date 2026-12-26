@@ -314,7 +314,15 @@
 //! - A pasted text can come from any program, so the application ignores text in
 //!   another format.
 //! - Pasted blocks and wires get new ids. Their bends move by the same offset as
-//!   the blocks.
+//!   the blocks. [`Scene::free_offset`](geom::Scene::free_offset) finds a free place
+//!   near the position.
+//! - A menu entry sends
+//!   [`ViewportCommand::RequestPaste`](egui::ViewportCommand::RequestPaste), and the
+//!   text arrives as [`egui::Event::Paste`] in a later frame. The widget reports it
+//!   only while the pointer is over the canvas. An application with such an entry
+//!   takes the input out of [`InputState::events`](egui::InputState::events) before
+//!   it shows the widget, so that no text is pasted twice, and creates
+//!   [`Event::Paste`] itself. [`View::center`] gives the middle of the visible canvas.
 //!
 //! # Manual bends
 //!

@@ -5,15 +5,17 @@ mod history;
 pub mod model;
 mod symbols;
 
-use egui_flowgraph::geom::{DEFAULT_STUB, Endpoint, Hit, Scene, Vec2};
+use egui_flowgraph::geom::{
+    Alignment, Axis, BlockMove, DEFAULT_STUB, Endpoint, Hit, Point, Rect, Scene, Vec2,
+};
 use egui_flowgraph::{Action, Event, Flowgraph, FlowgraphState, Selection, Viewport, egui};
 
 use history::{Change, History};
 use model::{BlockId, ControlLoop, Kind, PortId, WireId};
 use symbols::Symbols;
 
-/// Distance between a block and its duplicate, one step of the grid.
-const DUPLICATE_OFFSET: Vec2 = Vec2::new(20.0, 20.0);
+/// Distance of the grid lines, the default of the widget.
+const GRID: f32 = 20.0;
 
 /// The application owns the model and the state of the widget.
 pub struct App {
@@ -105,14 +107,12 @@ impl App {
                 self.change(|model| model.remove(&blocks, &selected_wires));
             }
             Event::Duplicate { blocks, wires } => {
-                self.insert(self.model.part(&blocks, &wires), DUPLICATE_OFFSET);
+                self.insert(self.model.part(&blocks, &wires), Vec2::new(GRID, GRID));
             }
             // Text of other programs is ignored.
             Event::Paste { text, position } => {
-                if let Some(part) = clipboard::parse(&text)
-                    && let Some(center) = part.center()
-                {
-                    self.insert(part, position - center);
+                if let Some(part) = clipboard::parse(&text) {
+                    self.paste(part, position);
                 }
             }
 
@@ -138,6 +138,16 @@ impl App {
         ctx.copy_text(clipboard::text(&self.model.part(blocks, wires)));
     }
 
+    /// Adds copied elements and links beside the existing ones, near `position`.
+    fn paste(&mut self, part: ControlLoop, position: Point) {
+        let rects: Vec<Rect> = part.elements.iter().map(|e| e.rect).collect();
+        if !rects.is_empty() {
+            let scene = Scene::new(&self.model);
+            let offset = scene.free_offset(&rects, position, GRID, Some(GRID));
+            self.insert(part, offset);
+        }
+    }
+
     /// Adds copied elements and links as one undo step, and selects the elements.
     fn insert(&mut self, part: ControlLoop, offset: Vec2) {
         self.history.record(Change::Command, self.model.clone());
@@ -145,8 +155,8 @@ impl App {
         self.state.selection = Selection::new(blocks, []);
     }
 
-    /// Changes the orientation of blocks, and removes the bends that this makes
-    /// obsolete.
+    /// Changes the orientation or position of blocks, and removes the bends that
+    /// this makes obsolete.
     fn turn(&mut self, turn: impl FnOnce(&mut ControlLoop)) {
         let before = self.model.clone();
         self.change(|model| {
@@ -202,6 +212,47 @@ impl App {
         }
     }
 
+    /// Shows submenus that arrange the selected blocks.
+    fn arrange_menus(&mut self, ui: &mut egui::Ui) {
+        let selected = self.state.selection.blocks().len();
+        let mut moves = vec![];
+        ui.add_enabled_ui(selected >= 2, |ui| {
+            ui.menu_button("Align", |ui| {
+                for (label, alignment) in [
+                    ("Left", Alignment::Left),
+                    ("Centre horizontally", Alignment::CenterX),
+                    ("Right", Alignment::Right),
+                    ("Top", Alignment::Top),
+                    ("Centre vertically", Alignment::CenterY),
+                    ("Bottom", Alignment::Bottom),
+                ] {
+                    if ui.button(label).clicked() {
+                        let blocks = self.state.selection.blocks();
+                        moves = Scene::new(&self.model).align(blocks, alignment);
+                    }
+                }
+            });
+        });
+        ui.add_enabled_ui(selected >= 3, |ui| {
+            ui.menu_button("Distribute", |ui| {
+                for (label, axis) in [("Horizontally", Axis::X), ("Vertically", Axis::Y)] {
+                    if ui.button(label).clicked() {
+                        let blocks = self.state.selection.blocks();
+                        moves = Scene::new(&self.model).distribute(blocks, axis);
+                    }
+                }
+            });
+        });
+        // Blocks that are in place already give no undo step.
+        if !moves.is_empty() {
+            self.turn(|model| {
+                for BlockMove { block, offset } in moves {
+                    model.translate(&[block], offset);
+                }
+            });
+        }
+    }
+
     fn context_menu(&mut self, ui: &mut egui::Ui) {
         match self.menu_target {
             Some(
@@ -214,6 +265,8 @@ impl App {
                 }
                 ui.separator();
                 self.action_buttons(ui);
+                ui.separator();
+                self.arrange_menus(ui);
             }
             Some(Hit::Wire { wire, .. }) => {
                 let mut delayed = self.model.is_delayed(wire);

@@ -212,6 +212,12 @@ fn cut_and_paste_are_one_undo_step_each() {
     assert_eq!(feedback.to, Endpoint::new(pasted[1].id, "minus"));
     assert!(feedback.delayed && !setpoint.delayed);
     assert_eq!(feedback.bends[0], Point::new(470.0, 300.0) + offset);
+    for (new, old) in pasted
+        .iter()
+        .flat_map(|new| after_cut.elements.iter().map(move |old| (new, old)))
+    {
+        assert!(!new.rect.expanded(19.0).overlaps(&old.rect), "{}", old.name);
+    }
     let selected = Selection::new(pasted.iter().map(|e| e.id), []);
     assert_eq!(h.state().state.selection, selected);
 
@@ -264,8 +270,16 @@ fn text_of_other_programs_is_ignored() {
     undo(&mut h);
     assert_eq!(h.state().model, original);
     send(&mut h, Input::Paste(format!("{header}\n{block}")));
-    let pasted = h.get_by_label("Pasted").rect().center();
-    assert!(pasted.distance(above_the_plant(&h)) < 0.1);
+    // The pointer is too close to the plant: the block gets the free place above.
+    let rect = |name| {
+        let elements = &h.state().model.elements;
+        elements.iter().find(|e| e.name == name).unwrap().rect
+    };
+    let (pasted, plant) = (rect("Pasted"), rect("Plant"));
+    let gap = plant.min().y - pasted.max().y;
+    assert!((19.0..=41.0).contains(&gap), "{gap}");
+    let aside = pasted.center().x - plant.center().x;
+    assert!(aside.abs() <= 20.0, "{aside}");
 }
 
 /// Ids of the block `Reset` and of its wire to the integrator.
@@ -328,6 +342,52 @@ fn flipped_block_drops_obsolete_bends() {
     h.key_press(Key::F);
     h.run();
     assert!(!h.state().model.has_bends(RESET_WIRE));
+    h.get_by_label("Undo").click();
+    h.run();
+    assert_eq!(h.state().model, original);
+}
+
+/// Opens the context menu of a block and clicks an entry of a submenu.
+fn click_submenu(h: &mut Harness<'_, App>, block: &str, menu: &str, entry: &str) {
+    h.get_by_label(block).click_secondary();
+    h.run();
+    h.get_by_label_contains(menu).click();
+    h.run();
+    h.get_by_label(entry).click();
+    h.run();
+}
+
+#[test]
+fn arranged_blocks_drop_obsolete_bends_in_one_undo_step() {
+    let mut h = harness(Theme::Light);
+    // The user led the wire of the reset to the left, above the integrator.
+    let bends = vec![Point::new(420.0, 60.0), Point::new(380.0, 60.0)];
+    let app = h.state_mut();
+    app.model.set_bends(RESET_WIRE, bends);
+    app.state.selection = Selection::new([RESET, 5, 6], []);
+    let original = app.model.clone();
+    h.run();
+
+    click_submenu(&mut h, "Reset", "Align", "Bottom");
+    let model = &h.state().model;
+    let bottom = |id| model.element(id).unwrap().rect.max().y;
+    assert_eq!([RESET, 5, 6].map(bottom), [255.0; 3]);
+    assert!(!model.has_bends(RESET_WIRE));
+    let aligned = model.clone();
+
+    // Aligned blocks give no undo step.
+    click_submenu(&mut h, "Reset", "Align", "Bottom");
+    assert_eq!(h.state().model, aligned);
+    h.get_by_label("Undo").click();
+    h.run();
+    assert_eq!(h.state().model, original);
+
+    click_submenu(&mut h, "Reset", "Distribute", "Vertically");
+    let model = &h.state().model;
+    let rect = |id| model.element(id).unwrap().rect;
+    let gap = |above, below| rect(below).min().y - rect(above).max().y;
+    assert_eq!(gap(RESET, 5), gap(5, 6));
+    assert_ne!(*model, original);
     h.get_by_label("Undo").click();
     h.run();
     assert_eq!(h.state().model, original);

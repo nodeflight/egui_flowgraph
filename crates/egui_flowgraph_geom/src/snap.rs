@@ -163,15 +163,24 @@ struct AxisSnap {
     near_others: bool,
 }
 
-/// Axis along which positions are compared.
-#[derive(Clone, Copy)]
-enum Axis {
+/// Axis of the canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Axis {
+    /// Horizontal, from left to right.
     X,
+    /// Vertical, from top to bottom.
     Y,
 }
 
 impl Axis {
-    fn of(self, point: Point) -> f32 {
+    pub(crate) const fn other(self) -> Axis {
+        match self {
+            Axis::X => Axis::Y,
+            Axis::Y => Axis::X,
+        }
+    }
+
+    pub(crate) const fn of(self, point: Point) -> f32 {
         match self {
             Axis::X => point.x,
             Axis::Y => point.y,
@@ -187,10 +196,7 @@ impl Axis {
     fn guide(self, line: f32, rect: &Rect, others: &[Rect]) -> Option<Guide> {
         // The offset rounds, so aligned positions differ in the last digits.
         let same = |other: f32| (other - line).abs() <= line.abs().max(1.0) * 1e-5;
-        let across = match self {
-            Axis::X => Axis::Y,
-            Axis::Y => Axis::X,
-        };
+        let across = self.other();
         let mut aligned = others
             .iter()
             .filter(|other| self.lines(other).into_iter().any(same))
