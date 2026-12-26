@@ -1,5 +1,6 @@
 //! Items of a scene at a point or inside a rectangle.
 
+use crate::path::segment_distance;
 use crate::{Corner, Diagram, Endpoint, Path, Point, PortRefOf, Rect, Routes, Scene};
 
 /// Item at a point of the canvas.
@@ -84,7 +85,7 @@ pub fn hit_test<D: Diagram>(
     let mut wires = Nearest::new(tolerance);
     for (i, path) in routes.iter().rev() {
         for (segment, (a, b)) in path.segments().enumerate() {
-            wires.offer(distance_to_segment(point, a, b), (i, segment));
+            wires.offer(segment_distance(point, a, b), (i, segment));
         }
     }
     if let Some((i, segment)) = wires.item
@@ -206,15 +207,6 @@ impl<T> Nearest<T> {
 
 fn distance(a: Point, b: Point) -> f32 {
     (b.x - a.x).hypot(b.y - a.y)
-}
-
-fn distance_to_segment(point: Point, a: Point, b: Point) -> f32 {
-    // The nearest point of an axis-parallel segment is found per axis.
-    let nearest = Point::new(
-        point.x.clamp(a.x.min(b.x), a.x.max(b.x)),
-        point.y.clamp(a.y.min(b.y), a.y.max(b.y)),
-    );
-    distance(point, nearest)
 }
 
 #[cfg(test)]

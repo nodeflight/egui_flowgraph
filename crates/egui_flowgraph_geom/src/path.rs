@@ -82,6 +82,16 @@ impl Path {
         self.points.windows(2).map(|pair| (pair[0], pair[1]))
     }
 
+    /// Returns the index in [`segments`](Path::segments) of the segment nearest
+    /// to `point`, and its distance. The first of equally near segments wins.
+    pub fn nearest_segment(&self, point: Point) -> (usize, f32) {
+        let distances = self.segments().map(|(a, b)| segment_distance(point, a, b));
+        distances
+            .enumerate()
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .expect("a path has at least one segment")
+    }
+
     /// Returns the length along all segments.
     pub fn length(&self) -> f32 {
         self.segments().map(|(a, b)| segment_length(a, b)).sum()
@@ -230,6 +240,16 @@ fn segment_length(a: Point, b: Point) -> f32 {
     (b.x - a.x).abs() + (b.y - a.y).abs()
 }
 
+/// Returns the distance from `point` to an axis-parallel segment.
+pub(crate) fn segment_distance(point: Point, a: Point, b: Point) -> f32 {
+    // The nearest point is found per axis.
+    let nearest = Point::new(
+        point.x.clamp(a.x.min(b.x), a.x.max(b.x)),
+        point.y.clamp(a.y.min(b.y), a.y.max(b.y)),
+    );
+    (nearest.x - point.x).hypot(nearest.y - point.y)
+}
+
 pub(crate) const fn is_horizontal(side: Side) -> bool {
     matches!(side, Side::Left | Side::Right)
 }
@@ -327,6 +347,20 @@ fn approach(port: Anchor, corner: Point, beyond: Point, stub: f32) -> Vec<Point>
 mod tests {
     use super::*;
     use crate::testing::{Rng, anchor, assert_path, points};
+
+    #[test]
+    fn nearest_segment_is_found() {
+        let (from, to) = (
+            anchor(0.0, 0.0, Side::Right),
+            anchor(90.0, 60.0, Side::Left),
+        );
+        let path = Path::through(from, to, &points(&[(40.0, 0.0), (40.0, 60.0)]), 16.0).unwrap();
+        let nearest = |x, y| path.nearest_segment(Point::new(x, y));
+        assert_eq!(nearest(20.0, 5.0), (0, 5.0));
+        assert_eq!(nearest(43.0, 30.0), (1, 3.0));
+        assert_eq!(nearest(93.0, 64.0), (2, 5.0));
+        assert_eq!(nearest(40.0, 0.0), (0, 0.0));
+    }
 
     const STUB: f32 = 16.0;
 
