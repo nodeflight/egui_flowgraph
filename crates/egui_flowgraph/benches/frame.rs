@@ -6,12 +6,12 @@
 
 use std::time::Instant;
 
-use egui_flowgraph::egui::{self, Event, Pos2, RawInput, pos2, vec2};
+use egui_flowgraph::egui::{self, Event, Modifiers, PointerButton, Pos2, RawInput, pos2, vec2};
 use egui_flowgraph::geom::{
     Block, BlockOf, Diagram, Endpoint, Orientation, Point, Port, PortRefOf, Rect, Route, Vec2,
     Wire, WireOf,
 };
-use egui_flowgraph::{Flowgraph, FlowgraphState, View, Viewport};
+use egui_flowgraph::{Flowgraph, FlowgraphState, Selection, View, Viewport};
 
 const COLUMNS: usize = 15;
 const ROWS: usize = 10;
@@ -63,21 +63,21 @@ impl Diagram for Model {
 
 /// Runs 300 frames and prints the median and the largest time of the widget and
 /// of the whole CPU work. `change` prepares the state before each frame and
-/// returns the pointer position.
+/// returns the input.
 fn time(
     name: &str,
     model: &Model,
-    mut change: impl FnMut(usize, &mut FlowgraphState<usize, u8, usize>) -> Pos2,
+    mut change: impl FnMut(usize, &mut FlowgraphState<usize, u8, usize>) -> Vec<Event>,
 ) {
     let context = egui::Context::default();
     let mut state = FlowgraphState::default();
     let (mut widget, mut total) = (vec![], vec![]);
     for frame in 0..310 {
-        let pointer = change(frame, &mut state);
+        let events = change(frame, &mut state);
         let input = RawInput {
             screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, SCREEN)),
             time: Some(frame as f64 / 60.0),
-            events: vec![Event::PointerMoved(pointer)],
+            events,
             ..RawInput::default()
         };
         let start = Instant::now();
@@ -101,30 +101,65 @@ fn time(
     };
     let (widget, total) = (summary(&mut widget), summary(&mut total));
     println!(
-        "{name:<10} widget median {:6.3} ms  max {:6.3} ms   with tessellation median {:6.3} ms  max {:6.3} ms",
+        "{name:<12} widget median {:6.3} ms  max {:6.3} ms   with tessellation median {:6.3} ms  max {:6.3} ms",
         widget.0, widget.1, total.0, total.1
     );
+}
+
+/// Returns the input of a drag that starts at `from` and leads around a circle.
+fn drag(frame: usize, from: Pos2) -> Vec<Event> {
+    let angle = frame as f32 * 0.05;
+    let to = from + vec2(angle.sin(), 1.0 - angle.cos()) * 150.0;
+    match frame {
+        0 => vec![Event::PointerMoved(from)],
+        1 => vec![Event::PointerButton {
+            pos: from,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }],
+        _ => vec![Event::PointerMoved(to)],
+    }
 }
 
 fn main() {
     let names = (0..COLUMNS * ROWS).map(|i| format!("Block {i}")).collect();
     let model = Model { names };
     let view = |x: f32, zoom: f32| Viewport::View(View::new(Point::new(x, 520.0), zoom));
+    let at = |position: Pos2| vec![Event::PointerMoved(position)];
     let still = pos2(5.0, 5.0);
     time("idle", &model, |_, state| {
         state.viewport = view(1300.0, 0.7);
-        still
+        at(still)
     });
     time("hover", &model, |frame, state| {
         state.viewport = view(1300.0, 0.7);
-        pos2(frame as f32 * 5.0, 500.0)
+        at(pos2(frame as f32 * 5.0, 500.0))
     });
     time("pan", &model, |frame, state| {
         state.viewport = view(1000.0 + frame as f32 * 2.0, 0.7);
-        still
+        at(still)
     });
     time("zoom", &model, |frame, state| {
         state.viewport = view(1300.0, 0.5 + frame as f32 * 0.002);
-        still
+        at(still)
+    });
+    // Block 67 is in the middle: its centre is at (1300, 465), and its output 40
+    // to the right.
+    let middle = pos2(960.0, 501.5);
+    time("move block", &model, |frame, state| {
+        state.viewport = view(1300.0, 0.7);
+        drag(frame, middle)
+    });
+    time("move all", &model, |frame, state| {
+        state.viewport = view(1300.0, 0.7);
+        if frame == 0 {
+            state.selection = Selection::new(0..COLUMNS * ROWS, []);
+        }
+        drag(frame, middle)
+    });
+    time("connect", &model, |frame, state| {
+        state.viewport = view(1300.0, 0.7);
+        drag(frame, middle + vec2(28.0, 0.0))
     });
 }
