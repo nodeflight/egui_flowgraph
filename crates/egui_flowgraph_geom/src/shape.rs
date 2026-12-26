@@ -76,6 +76,7 @@ impl Mul<f32> for Vec2 {
 
 /// Corner of a rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Corner {
     /// Smallest `x` and smallest `y`.
     TopLeft,
