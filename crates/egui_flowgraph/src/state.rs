@@ -4,13 +4,13 @@ use std::collections::HashSet;
 use std::hash::Hash;
 
 use crate::Viewport;
-use crate::geom::{Diagram, Enclosed, Hit, Point, Routes, Scene};
+use crate::geom::{Corner, Diagram, Enclosed, Endpoint, Hit, Point, Routes, Scene};
 
 /// View and selection of one flowgraph.
 ///
 /// The application owns one value per widget and passes it to
-/// [`Flowgraph::new`](crate::Flowgraph::new). `B` and `W` are the block and wire
-/// ids of the diagram.
+/// [`Flowgraph::new`](crate::Flowgraph::new). `B`, `P` and `W` are the block, port
+/// and wire ids of the diagram.
 ///
 /// The value also holds the route cache and the drag in progress. They are
 /// derived or short-lived, so the application cannot access them, and the
@@ -27,16 +27,16 @@ use crate::geom::{Diagram, Enclosed, Hit, Point, Routes, Scene};
         )
     )
 )]
-pub struct FlowgraphState<B, W> {
+pub struct FlowgraphState<B, P, W> {
     /// Visible part of the canvas.
     pub viewport: Viewport,
     /// Selected blocks and wires.
     pub selection: Selection<B, W>,
     #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) session: Session<B, W>,
+    pub(crate) session: Session<B, P, W>,
 }
 
-impl<B, W> Default for FlowgraphState<B, W> {
+impl<B, P, W> Default for FlowgraphState<B, P, W> {
     fn default() -> Self {
         Self {
             viewport: Viewport::default(),
@@ -48,12 +48,12 @@ impl<B, W> Default for FlowgraphState<B, W> {
 
 /// Part of the state that is never stored.
 #[derive(Debug, Clone)]
-pub(crate) struct Session<B, W> {
+pub(crate) struct Session<B, P, W> {
     pub(crate) routes: Routes<W>,
-    pub(crate) drag: Option<Drag<B, W>>,
+    pub(crate) drag: Option<Drag<B, P, W>>,
 }
 
-impl<B, W> Default for Session<B, W> {
+impl<B, P, W> Default for Session<B, P, W> {
     fn default() -> Self {
         Self {
             routes: Routes::default(),
@@ -65,7 +65,7 @@ impl<B, W> Default for Session<B, W> {
 /// Pointer drag in progress. Each variant holds what the drag needs besides
 /// the current pointer position.
 #[derive(Debug, Clone)]
-pub(crate) enum Drag<B, W> {
+pub(crate) enum Drag<B, P, W> {
     /// Moves the canvas.
     Pan {
         /// Canvas point that stays under the pointer.
@@ -79,6 +79,49 @@ pub(crate) enum Drag<B, W> {
         before: Selection<B, W>,
         mode: MarqueeMode,
     },
+    /// Changes the diagram when it ends.
+    Edit {
+        gesture: Gesture<B, P, W>,
+        /// Selection from before the drag, restored when it is cancelled.
+        before: Selection<B, W>,
+    },
+}
+
+/// Drag that changes the diagram.
+///
+/// Holds where the drag started, and nothing of the diagram: positions come from
+/// the listing of each frame, so the application can change the diagram
+/// meanwhile.
+#[derive(Debug, Clone)]
+pub(crate) enum Gesture<B, P, W> {
+    /// Moves the selected blocks.
+    Move {
+        /// Canvas position where the button went down.
+        grabbed: Point,
+    },
+    /// Moves a corner of a block.
+    Resize {
+        grabbed: Point,
+        block: B,
+        corner: Corner,
+    },
+    /// Moves a wire segment sideways.
+    Segment {
+        grabbed: Point,
+        wire: W,
+        /// Index of the segment in the path from before the drag.
+        segment: usize,
+    },
+    /// Draws a new wire from a port.
+    Connect { from: Endpoint<B, P> },
+    /// Moves an end of a wire.
+    Reconnect { wire: W, end: WireEnd },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WireEnd {
+    Source,
+    Target,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +218,16 @@ impl<B: Clone + Eq + Hash, W: Clone + Eq + Hash> Selection<B, W> {
         }
     }
 
+    /// Returns the selected block if no other block is selected.
+    pub(crate) fn single_block(&self) -> Option<&B> {
+        self.blocks.iter().next().filter(|_| self.blocks.len() == 1)
+    }
+
+    /// Returns the selected wire if no other wire is selected.
+    pub(crate) fn single_wire(&self) -> Option<&W> {
+        self.wires.iter().next().filter(|_| self.wires.len() == 1)
+    }
+
     pub(crate) fn extend(&mut self, items: Enclosed<B, W>) {
         self.blocks.extend(items.blocks);
         self.wires.extend(items.wires);
@@ -237,7 +290,7 @@ mod tests {
 
     #[test]
     fn view_and_selection_are_stored() {
-        let state = FlowgraphState::<u32, String> {
+        let state = FlowgraphState::<u32, u8, String> {
             viewport: Viewport::View(View::new(Point::new(1.0, 2.0), 0.5)),
             selection: Selection::new([7], ["wire".to_owned()]),
             session: Session {
@@ -255,12 +308,12 @@ mod tests {
                 r#""selection":{"blocks":[7],"wires":["wire"]}}"#
             )
         );
-        let loaded: FlowgraphState<u32, String> = serde_json::from_str(&text).unwrap();
+        let loaded: FlowgraphState<u32, u8, String> = serde_json::from_str(&text).unwrap();
         assert_eq!(loaded.viewport, state.viewport);
         assert_eq!(loaded.selection, state.selection);
         assert!(loaded.session.drag.is_none());
 
-        let empty: FlowgraphState<u32, String> = serde_json::from_str("{}").unwrap();
+        let empty: FlowgraphState<u32, u8, String> = serde_json::from_str("{}").unwrap();
         assert_eq!(empty.viewport, Viewport::Fit);
     }
 }

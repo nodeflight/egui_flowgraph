@@ -1,7 +1,6 @@
 //! Model of the application. The widget reads it through [`Diagram`] and never
 //! changes it.
 
-use egui_flowgraph::Selection;
 use egui_flowgraph::geom::*;
 
 pub type BlockId = u32;
@@ -17,7 +16,7 @@ pub enum Signal {
     Flag,
 }
 
-/// What a block computes. Each variant holds its own parameters.
+/// Function of a block. Each variant holds its own parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
     Setpoint { value: f64 },
@@ -30,6 +29,7 @@ pub enum Kind {
     Scope,
 }
 
+#[derive(Debug, Clone, PartialEq)]
 pub struct Element {
     pub id: BlockId,
     pub name: String,
@@ -38,6 +38,7 @@ pub struct Element {
     pub orientation: Orientation,
 }
 
+#[derive(Debug, Clone, PartialEq)]
 pub struct Link {
     pub id: WireId,
     pub from: Endpoint<BlockId, PortId>,
@@ -48,7 +49,7 @@ pub struct Link {
     pub delayed: bool,
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ControlLoop {
     pub elements: Vec<Element>,
     pub links: Vec<Link>,
@@ -106,6 +107,14 @@ impl Diagram for ControlLoop {
         let mut others = self.links.iter().filter(|link| Some(&link.id) != replaced);
         source.port.port_type == target.port.port_type && !others.any(|link| link.to == end)
     }
+
+    /// The circle of a sum has a fixed size.
+    fn min_size(&self, block: &BlockOf<'_, Self>) -> Option<Vec2> {
+        match self.element(block.id)?.kind {
+            Kind::Sum => None,
+            _ => Some(Vec2::new(40.0, 30.0)),
+        }
+    }
 }
 
 impl ControlLoop {
@@ -134,14 +143,17 @@ impl ControlLoop {
         let sensor = model.add("Sensor", Kind::Sensor, (570, 230), (90, 50), Left);
         let scope = model.add("Scope", Kind::Scope, (730, 110), (70, 44), Right);
 
-        model.connect((setpoint, "out"), (sum, "plus"));
-        model.connect((sum, "out"), (gain, "in"));
-        model.connect((gain, "out"), (integrator, "in"));
-        model.connect((reset, "out"), (integrator, "reset"));
-        model.connect((integrator, "out"), (plant, "in"));
-        model.connect((plant, "out"), (scope, "in"));
-        model.connect((plant, "out"), (sensor, "in"));
-        let feedback = model.connect((sensor, "out"), (sum, "minus"));
+        model.connect(Endpoint::new(setpoint, "out"), Endpoint::new(sum, "plus"));
+        model.connect(Endpoint::new(sum, "out"), Endpoint::new(gain, "in"));
+        model.connect(Endpoint::new(gain, "out"), Endpoint::new(integrator, "in"));
+        model.connect(
+            Endpoint::new(reset, "out"),
+            Endpoint::new(integrator, "reset"),
+        );
+        model.connect(Endpoint::new(integrator, "out"), Endpoint::new(plant, "in"));
+        model.connect(Endpoint::new(plant, "out"), Endpoint::new(scope, "in"));
+        model.connect(Endpoint::new(plant, "out"), Endpoint::new(sensor, "in"));
+        let feedback = model.connect(Endpoint::new(sensor, "out"), Endpoint::new(sum, "minus"));
         model.toggle_delay(feedback);
         model
     }
@@ -168,12 +180,17 @@ impl ControlLoop {
         id
     }
 
-    fn connect(&mut self, from: (BlockId, PortId), to: (BlockId, PortId)) -> WireId {
+    /// Adds a link and returns its id.
+    pub fn connect(
+        &mut self,
+        from: Endpoint<BlockId, PortId>,
+        to: Endpoint<BlockId, PortId>,
+    ) -> WireId {
         let id = self.links.iter().map(|link| link.id + 1).max().unwrap_or(0);
         self.links.push(Link {
             id,
-            from: Endpoint::new(from.0, from.1),
-            to: Endpoint::new(to.0, to.1),
+            from,
+            to,
             bends: vec![],
             delayed: false,
         });
@@ -192,19 +209,88 @@ impl ControlLoop {
         self.links.iter().any(|link| link.id == id && link.delayed)
     }
 
+    pub fn has_bends(&self, id: WireId) -> bool {
+        let mut links = self.links.iter();
+        links.any(|link| link.id == id && !link.bends.is_empty())
+    }
+
+    fn link_mut(&mut self, id: WireId) -> Option<&mut Link> {
+        self.links.iter_mut().find(|link| link.id == id)
+    }
+
     pub fn toggle_delay(&mut self, id: WireId) {
-        if let Some(link) = self.links.iter_mut().find(|link| link.id == id) {
+        if let Some(link) = self.link_mut(id) {
             link.delayed = !link.delayed;
         }
     }
 
-    /// Removes the selected elements and links, and links that lose an end.
-    pub fn remove(&mut self, selection: &Selection<BlockId, WireId>) {
-        self.elements.retain(|e| !selection.contains_block(&e.id));
+    /// Moves elements, and the bends of links.
+    pub fn translate(&mut self, elements: &[BlockId], links: &[WireId], offset: Vec2) {
+        for &id in elements {
+            if let Some(element) = self.element_mut(id) {
+                element.rect = element.rect.translated(offset);
+            }
+        }
+        for &id in links {
+            if let Some(link) = self.link_mut(id) {
+                for bend in &mut link.bends {
+                    *bend = *bend + offset;
+                }
+            }
+        }
+    }
+
+    pub fn resize(&mut self, id: BlockId, rect: Rect) {
+        if let Some(element) = self.element_mut(id) {
+            element.rect = rect;
+        }
+    }
+
+    pub fn rotate(&mut self, ids: &[BlockId]) {
+        for &id in ids {
+            if let Some(element) = self.element_mut(id) {
+                element.orientation = element.orientation.rotated();
+                element.rect = element.rect.rotated();
+            }
+        }
+    }
+
+    pub fn flip(&mut self, ids: &[BlockId]) {
+        for &id in ids {
+            if let Some(element) = self.element_mut(id) {
+                element.orientation = element.orientation.flipped();
+            }
+        }
+    }
+
+    /// Moves an end of a link. The bends belong to the old route.
+    pub fn reconnect(
+        &mut self,
+        id: WireId,
+        from: Endpoint<BlockId, PortId>,
+        to: Endpoint<BlockId, PortId>,
+    ) {
+        if let Some(link) = self.link_mut(id) {
+            link.from = from;
+            link.to = to;
+            link.bends.clear();
+        }
+    }
+
+    /// Stores the corners of a link; an empty list makes its route automatic.
+    pub fn set_bends(&mut self, id: WireId, bends: Vec<Point>) {
+        if let Some(link) = self.link_mut(id) {
+            link.bends = bends;
+        }
+    }
+
+    /// Removes elements and links, and links that lose an end.
+    pub fn remove(&mut self, elements: &[BlockId], links: &[WireId]) {
+        self.elements.retain(|e| !elements.contains(&e.id));
         self.links.retain(|link| {
-            !selection.contains_wire(&link.id)
-                && !selection.contains_block(&link.from.block)
-                && !selection.contains_block(&link.to.block)
+            !links.contains(&link.id)
+                && !elements.contains(&link.from.block)
+                && !elements.contains(&link.to.block)
         });
     }
 }

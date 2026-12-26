@@ -5,8 +5,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use egui::accesskit::Action;
 use egui::{AsIdSalt, IdSalt, Response, Role, Sense, Ui, UiBuilder, WidgetInfo, vec2};
 
+use crate::edit::{Edit, Overlay};
 use crate::geom::{BlockOf, DEFAULT_STUB, Diagram, Hit, Router, Scene, SimpleRouter, bounds};
-use crate::interact::{Interaction, select_block};
+use crate::interact::{Interaction, Outcome, cursor, hovered, resizable_block, select_block};
 use crate::paint::Paint;
 use crate::state::{Drag, Item};
 use crate::{
@@ -20,17 +21,18 @@ const UNLIMITED_SIZE: f32 = 400.0;
 /// Distance between grid dots unless the application sets another.
 const DEFAULT_GRID: f32 = 20.0;
 
-/// Widget that shows a [`Diagram`].
+/// Widget that shows a [`Diagram`] and reports what the user does with it.
 ///
 /// The builder borrows everything for one frame. [`show`](Flowgraph::show)
 /// returns the events of that frame.
 #[must_use = "the widget appears when `show` is called"]
 pub struct Flowgraph<'a, D: Diagram> {
     diagram: &'a D,
-    state: &'a mut FlowgraphState<D::BlockId, D::WireId>,
+    state: &'a mut FlowgraphState<D::BlockId, D::PortId, D::WireId>,
     appearance: &'a dyn Appearance<D>,
     router: &'a dyn Router,
     grid: Option<f32>,
+    keys: bool,
     size: Option<egui::Vec2>,
     id_salt: Option<IdSalt>,
 }
@@ -51,13 +53,17 @@ pub struct FlowgraphResponse<B, P, W> {
 
 impl<'a, D: Diagram> Flowgraph<'a, D> {
     /// Creates the widget for a diagram and the state that belongs to it.
-    pub const fn new(diagram: &'a D, state: &'a mut FlowgraphState<D::BlockId, D::WireId>) -> Self {
+    pub const fn new(
+        diagram: &'a D,
+        state: &'a mut FlowgraphState<D::BlockId, D::PortId, D::WireId>,
+    ) -> Self {
         Self {
             diagram,
             state,
             appearance: &DefaultAppearance,
             router: &SimpleRouter { stub: DEFAULT_STUB },
             grid: Some(DEFAULT_GRID),
+            keys: true,
             size: None,
             id_salt: None,
         }
@@ -79,11 +85,24 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
     }
 
     /// Sets the distance between grid dots in canvas units, which is `20.0` by
-    /// default; `None` hides them.
+    /// default. Dragged blocks, corners and wire segments snap to the grid.
+    /// `None` hides the dots, and leaves only the alignment with other blocks.
     ///
     /// Zoomed out, the widget shows every second dot, every fourth, and so on.
+    /// Snapping always uses the distance given here.
     pub const fn grid(mut self, distance: Option<f32>) -> Self {
         self.grid = distance;
+        self
+    }
+
+    /// Sets whether the keys R, F, Delete and Backspace act on the selection,
+    /// which they do by default.
+    ///
+    /// They act on the widget under the pointer while no widget has the keyboard
+    /// focus. An application with other keys turns this off and creates the
+    /// events with [`Action::event`](crate::Action::event).
+    pub const fn keys(mut self, enabled: bool) -> Self {
+        self.keys = enabled;
         self
     }
 
@@ -103,15 +122,21 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
         self
     }
 
-    /// Shows the widget and applies pan, zoom and selection to the state.
+    /// Shows the widget, and applies pan, zoom and selection to the state.
+    /// Changes of the diagram are returned as events.
     ///
     /// Selected ids that the diagram no longer contains are removed from the
     /// selection.
     pub fn show(self, ui: &mut Ui) -> FlowgraphResponse<D::BlockId, D::PortId, D::WireId> {
-        let scene = Scene::new(self.diagram);
+        let mut scene = Scene::new(self.diagram);
         let state = self.state;
         state.selection.retain_existing(&scene);
-        state.session.routes.update(&scene, self.router);
+        // During an edit, the routes belong to its preview. Only the edit itself
+        // needs routes then, and it does not take them from here.
+        let was_editing = matches!(state.session.drag, Some(Drag::Edit { .. }));
+        if !was_editing {
+            state.session.routes.update(&scene, self.router);
+        }
 
         let size = self.size.unwrap_or_else(|| ui.available_size());
         let limited = |size: f32| {
@@ -134,21 +159,50 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
             Viewport::View(view) => view,
             Viewport::Fit => content().map_or_else(View::default, |b| View::fit(b, rect.size())),
         };
-        let mut interaction = Interaction {
+        let Outcome { mut events, edit } = Interaction {
             ui,
             response: &response,
             scene: &scene,
+            router: self.router,
+            grid: self.grid,
+            keys: self.keys,
             state,
             view: &mut view,
-        };
-        let mut events = interaction.run();
-        let hovered = interaction.hovered();
+        }
+        .run();
+        let rewired = edit.as_ref().and_then(|edit| edit.preview(&mut scene));
+        match edit.as_ref().and_then(|edit| edit.event.as_ref()) {
+            Some(Event::Move { .. } | Event::Resize { .. }) => {
+                let routes = &mut state.session.routes;
+                routes.update_during_drag(&scene, self.router);
+            }
+            _ if was_editing || edit.is_some() => {
+                state.session.routes.update(&scene, self.router);
+            }
+            _ => {}
+        }
         // The size is not final in a sizing pass or while a panel opens.
         let is_sized = rect.width() >= 1.0 && rect.height() >= 1.0 && !ui.is_sizing_pass();
         if is_sized {
             state.viewport = Viewport::View(view);
         }
         let transform = view.transform(rect);
+        let hovered = if state.session.drag.is_none() && edit.is_none() {
+            hovered(ui, &response, &scene, state, &transform)
+        } else {
+            None
+        };
+        let icon = cursor(
+            ui,
+            &response,
+            &scene,
+            state,
+            edit.as_ref(),
+            hovered.as_ref(),
+        );
+        if let Some(icon) = icon {
+            ui.ctx().set_cursor_icon(icon);
+        }
 
         events.extend(accessibility_nodes(
             ui, &response, &transform, &scene, state,
@@ -164,17 +218,35 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
                 routes: &state.session.routes,
             };
             paint.background(self.grid);
-            let hovered = hovered.as_ref().map(Item::of);
-            paint.blocks(|id| ItemState {
+            let wiring = edit.as_ref().and_then(Edit::wiring);
+            let hovered_item = hovered.as_ref().map(Item::of);
+            paint.blocks(wiring, |id| ItemState {
                 selected: state.selection.contains_block(id),
-                hovered: matches!(hovered, Some(Item::Block(hovered)) if hovered == id),
+                hovered: matches!(hovered_item, Some(Item::Block(hovered)) if hovered == id),
             });
-            paint.wires(|id| ItemState {
+            paint.wires(wiring.is_some(), |id| ItemState {
                 selected: state.selection.contains_wire(id),
-                hovered: matches!(hovered, Some(Item::Wire(hovered)) if hovered == id),
+                hovered: matches!(hovered_item, Some(Item::Wire(hovered)) if hovered == id),
             });
+            match edit.as_ref().map(|edit| &edit.overlay) {
+                Some(Overlay::Wiring(wiring)) => paint.wiring(wiring, rewired.as_ref()),
+                overlay => {
+                    if let Some(Overlay::Guides(guides)) = overlay {
+                        paint.guides(guides);
+                    }
+                    if let Some(block) = resizable_block(&scene, &state.selection, &transform) {
+                        paint.resize_handles(block.rect);
+                    }
+                    if let Some(id) = state.selection.single_wire() {
+                        paint.segment_handles(id);
+                    }
+                }
+            }
+            if let Some(Hit::Port(port)) = &hovered {
+                paint.port_mark(port);
+            }
             if let Some(Drag::Marquee { origin, .. }) = &state.session.drag
-                && let Some(pointer) = ui.input(|i| i.pointer.latest_pos())
+                && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
             {
                 let origin = transform.to_screen(*origin);
                 paint.marquee(egui::Rect::from_two_pos(origin, pointer));
@@ -199,7 +271,7 @@ fn accessibility_nodes<D: Diagram>(
     response: &Response,
     transform: &Transform,
     scene: &Scene<'_, D>,
-    state: &mut FlowgraphState<D::BlockId, D::WireId>,
+    state: &mut FlowgraphState<D::BlockId, D::PortId, D::WireId>,
 ) -> Option<EventOf<D>> {
     response.widget_info(|| WidgetInfo::new(Role::Canvas));
     if !ui.has_accesskit_node(response.id) {

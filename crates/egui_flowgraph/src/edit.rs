@@ -1,0 +1,403 @@
+//! Effect of an editing drag at the current pointer position.
+//!
+//! The event of a drag also makes its preview, so the diagram looks the same
+//! before and after the application applies the event.
+
+use std::collections::HashSet;
+
+use egui::CursorIcon;
+
+use crate::geom::{
+    Anchor, Connection, Corner, Diagram, Direction, EndpointOf, Guide, Path, Point, PortRefOf,
+    Rect, Route, RouteRequest, Router, Scene, Side, Snapping, Vec2, WireOf, nearest_port,
+};
+use crate::state::{Gesture, WireEnd};
+use crate::{Event, EventOf, Selection};
+
+/// Steps per canvas unit of a drag without a snap. Fractions of a power of two
+/// add up without rounding, so ports in line stay in line.
+const STEPS: f32 = 16.0;
+
+/// Inputs of a frame for every kind of drag.
+pub(crate) struct EditContext<'a, D: Diagram> {
+    pub(crate) scene: &'a Scene<'a, D>,
+    pub(crate) router: &'a dyn Router,
+    pub(crate) selection: &'a Selection<D::BlockId, D::WireId>,
+    /// `None` while the user switches snapping off.
+    pub(crate) snapping: Option<Snapping>,
+    pub(crate) pointer: Point,
+    /// The pointer is over the widget.
+    pub(crate) inside: bool,
+    /// Largest distance at which a port catches the end of a wire.
+    pub(crate) catch_distance: f32,
+}
+
+/// Effect of a drag.
+pub(crate) struct Edit<D: Diagram> {
+    /// Event if the drag ended now; `None` if it changed nothing.
+    pub(crate) event: Option<EventOf<D>>,
+    pub(crate) overlay: Overlay<D>,
+    pub(crate) cursor: CursorIcon,
+}
+
+/// Marks that exist only during the drag.
+pub(crate) enum Overlay<D: Diagram> {
+    /// Lines through aligned blocks.
+    Guides(Vec<Guide>),
+    Wiring(Wiring<D>),
+}
+
+/// Wire with a loose end.
+pub(crate) struct Wiring<D: Diagram> {
+    /// Port at the end that stays.
+    pub(crate) fixed: EndpointOf<D>,
+    /// Ports that the loose end can connect to.
+    pub(crate) allowed: HashSet<EndpointOf<D>>,
+    pub(crate) end: LooseEnd<D>,
+}
+
+pub(crate) enum LooseEnd<D: Diagram> {
+    /// Back on the port that it came from. The scene keeps the wire, whose path
+    /// is the one from before the drag.
+    Origin {
+        port: EndpointOf<D>,
+        wire: D::WireId,
+    },
+    /// Caught by an allowed port.
+    Caught {
+        port: EndpointOf<D>,
+        /// Existing wire that `path` replaces.
+        wire: Option<D::WireId>,
+        path: Option<Path>,
+    },
+    /// Follows the pointer.
+    Free {
+        /// Existing wire that `path` replaces.
+        wire: Option<D::WireId>,
+        path: Option<Path>,
+    },
+}
+
+impl<'a, D: Diagram> EditContext<'a, D> {
+    /// Returns the effect of `gesture`; `None` if the diagram no longer has the
+    /// item that it applies to.
+    pub(crate) fn edit(
+        &self,
+        gesture: &Gesture<D::BlockId, D::PortId, D::WireId>,
+    ) -> Option<Edit<D>> {
+        match gesture {
+            Gesture::Move { grabbed } => self.move_blocks(*grabbed),
+            Gesture::Resize {
+                grabbed,
+                block,
+                corner,
+            } => self.resize(*grabbed, block, *corner),
+            Gesture::Segment {
+                grabbed,
+                wire,
+                segment,
+            } => self.drag_segment(*grabbed, wire, *segment),
+            Gesture::Connect { from } => self.wiring(from, None),
+            Gesture::Reconnect { wire, end } => {
+                let wire = self.scene.wire(wire)?;
+                let (fixed, origin) = match end {
+                    WireEnd::Source => (&wire.target, &wire.source),
+                    WireEnd::Target => (&wire.source, &wire.target),
+                };
+                self.wiring(fixed, Some((&wire.id, origin)))
+            }
+        }
+    }
+
+    fn offset(&self, grabbed: Point) -> Vec2 {
+        let offset = self.pointer - grabbed;
+        let rounded = |length: f32| (length * STEPS).round() / STEPS;
+        Vec2::new(rounded(offset.x), rounded(offset.y))
+    }
+
+    fn move_blocks(&self, grabbed: Point) -> Option<Edit<D>> {
+        let is_moving = |id: &D::BlockId| self.selection.contains_block(id);
+        let (moving, others): (Vec<_>, Vec<_>) = self
+            .scene
+            .blocks()
+            .iter()
+            .partition(|block| is_moving(&block.id));
+        let start = moving
+            .iter()
+            .map(|block| block.rect)
+            .reduce(|a, b| a.union(&b))?;
+
+        let mut offset = self.offset(grabbed);
+        let mut guides = vec![];
+        if let Some(snapping) = self.snapping {
+            let others: Vec<Rect> = others.iter().map(|block| block.rect).collect();
+            let snap = snapping.moved(start, offset, &others);
+            offset = offset + snap.offset;
+            guides = snap.guides;
+        }
+        let event = (offset != Vec2::default()).then(|| {
+            let wires = self.scene.wires().iter().filter(|wire| {
+                matches!(wire.route, Route::Manual(_))
+                    && is_moving(&wire.source.block)
+                    && is_moving(&wire.target.block)
+            });
+            Event::Move {
+                blocks: moving.iter().map(|block| block.id.clone()).collect(),
+                offset,
+                wires: wires.map(|wire| wire.id.clone()).collect(),
+            }
+        });
+        Some(Edit {
+            event,
+            overlay: Overlay::Guides(guides),
+            cursor: CursorIcon::Move,
+        })
+    }
+
+    fn resize(&self, grabbed: Point, id: &D::BlockId, corner: Corner) -> Option<Edit<D>> {
+        let block = self.scene.block(id)?;
+        let start = block.rect;
+        let min = self.scene.diagram().min_size(block)?;
+        // A block below the minimum does not grow by itself.
+        let min = Vec2::new(min.x.min(start.size().x), min.y.min(start.size().y));
+
+        let mut offset = self.offset(grabbed);
+        let mut guides = vec![];
+        if let Some(snapping) = self.snapping {
+            let others = self.scene.blocks().iter().filter(|block| block.id != *id);
+            let others: Vec<Rect> = others.map(|block| block.rect).collect();
+            let snap = snapping.resized(start, corner, offset, &others);
+            offset = offset + snap.offset;
+            guides = snap.guides;
+        }
+        let position = start.corner(corner) + offset;
+        let rect = start.resized(corner, position, min);
+        if rect.corner(corner) != position {
+            // The minimum size took the corner off the guides.
+            guides.clear();
+        }
+        Some(Edit {
+            // Rounding can change the rectangle without a movement.
+            event: (offset != Vec2::default() && rect != start).then(|| Event::Resize {
+                block: id.clone(),
+                rect,
+            }),
+            overlay: Overlay::Guides(guides),
+            cursor: corner_cursor(corner),
+        })
+    }
+
+    fn drag_segment(&self, grabbed: Point, id: &D::WireId, segment: usize) -> Option<Edit<D>> {
+        let before = self.scene.path(self.scene.wire(id)?, self.router)?;
+        let (from, to) = before.segments().nth(segment)?;
+        let is_horizontal = from.y == to.y;
+        let across = |point: Point| if is_horizontal { point.y } else { point.x };
+
+        let start = across(from);
+        let offset = self.offset(grabbed);
+        let mut offset = across(Point::default() + offset);
+        if let Some(snapping) = self.snapping {
+            // The other segments and the ports, so that a wire can be
+            // straightened.
+            let others: Vec<f32> = before.points().iter().copied().map(across).collect();
+            offset += snapping.line(start, offset, &others);
+        }
+        let path = before.drag_segment(segment, start + offset, self.router.stub())?;
+        Some(Edit {
+            event: (path != before).then(|| Event::SetRoute {
+                wire: id.clone(),
+                bends: path.to_bends().points().to_vec(),
+            }),
+            overlay: Overlay::Guides(vec![]),
+            cursor: segment_cursor(from, to),
+        })
+    }
+
+    /// `moved` is the existing wire whose end is loose, and the port that the
+    /// end comes from.
+    fn wiring(
+        &self,
+        fixed: &EndpointOf<D>,
+        moved: Option<(&D::WireId, &EndpointOf<D>)>,
+    ) -> Option<Edit<D>> {
+        let scene = self.scene;
+        let fixed_port = scene.port(fixed).ok()?;
+        let wire = moved.map(|(wire, _)| wire);
+        let connection = |port: &EndpointOf<D>| scene.connection(fixed, port, wire);
+        let is_origin = |port: &EndpointOf<D>| moved.is_some_and(|(_, origin)| port == origin);
+
+        let ports = scene
+            .blocks()
+            .iter()
+            .flat_map(|block| block.ports.iter().map(move |port| (block, port)));
+        let allowed: HashSet<EndpointOf<D>> = ports
+            .map(|(block, port)| PortRefOf::<D> { block, port }.endpoint())
+            .filter(|port| is_origin(port) || connection(port).is_some())
+            .collect();
+        let caught = nearest_port(scene, self.pointer, self.catch_distance, |port| {
+            allowed.contains(&port.endpoint())
+        })
+        .filter(|_| self.inside);
+
+        let route = |end: Anchor| {
+            let (source, target) = match fixed_port.port.direction {
+                Direction::Output => (fixed_port.anchor(), end),
+                Direction::Input => (end, fixed_port.anchor()),
+            };
+            let request = RouteRequest {
+                source,
+                target,
+                obstacles: &scene.obstacles(),
+            };
+            request.path(self.router)
+        };
+        let (event, end, cursor) = match (caught, moved) {
+            (Some(port), Some((wire, origin))) if port.endpoint() == *origin => {
+                let end = LooseEnd::Origin {
+                    port: origin.clone(),
+                    wire: wire.clone(),
+                };
+                (None, end, CursorIcon::Grabbing)
+            }
+            (Some(port), _) => {
+                let anchor = port.anchor();
+                let port = port.endpoint();
+                let event = connection(&port).map(|Connection { source, target }| match wire {
+                    None => Event::Connect { source, target },
+                    Some(wire) => Event::Reconnect {
+                        wire: wire.clone(),
+                        source,
+                        target,
+                    },
+                });
+                let end = LooseEnd::Caught {
+                    port,
+                    wire: wire.cloned(),
+                    path: route(anchor),
+                };
+                (event, end, CursorIcon::Grabbing)
+            }
+            (None, _) => {
+                let over_block = scene
+                    .blocks()
+                    .iter()
+                    .any(|block| block.rect.contains(self.pointer));
+                let is_refused = over_block || !self.inside;
+                let event = wire
+                    .filter(|_| !is_refused)
+                    .map(|wire| Event::Disconnect { wire: wire.clone() });
+                let end = LooseEnd::Free {
+                    wire: wire.cloned(),
+                    path: route(loose_anchor(self.pointer, fixed_port.anchor().position)),
+                };
+                let cursor = if is_refused {
+                    CursorIcon::NotAllowed
+                } else {
+                    CursorIcon::Grabbing
+                };
+                (event, end, cursor)
+            }
+        };
+        Some(Edit {
+            event,
+            overlay: Overlay::Wiring(Wiring {
+                fixed: fixed.clone(),
+                allowed,
+                end,
+            }),
+            cursor,
+        })
+    }
+}
+
+impl<D: Diagram> Edit<D> {
+    /// Changes the scene as the application changes the diagram for the event.
+    ///
+    /// Returns the wire that has a loose end, which the scene then lacks.
+    pub(crate) fn preview<'a>(&self, scene: &mut Scene<'a, D>) -> Option<WireOf<'a, D>> {
+        match &self.event {
+            Some(Event::Move {
+                blocks,
+                offset,
+                wires,
+            }) => {
+                for id in blocks {
+                    if let Some(rect) = scene.block(id).map(|block| block.rect) {
+                        scene.set_rect(id, rect.translated(*offset));
+                    }
+                }
+                for id in wires {
+                    if let Some(Route::Manual(bends)) = scene.wire(id).map(|wire| &wire.route) {
+                        let bends = bends.points().iter().map(|&bend| bend + *offset);
+                        let route = Route::from_bends(bends.collect::<Vec<_>>());
+                        scene.set_route(id, route);
+                    }
+                }
+            }
+            Some(Event::Resize { block, rect }) => {
+                scene.set_rect(block, *rect);
+            }
+            Some(Event::SetRoute { wire, bends }) => {
+                scene.set_route(wire, Route::from_bends(bends.clone()));
+            }
+            _ => {}
+        }
+        match &self.overlay {
+            Overlay::Wiring(Wiring {
+                end:
+                    LooseEnd::Caught {
+                        wire: Some(wire), ..
+                    }
+                    | LooseEnd::Free {
+                        wire: Some(wire), ..
+                    },
+                ..
+            }) => scene.take_wire(wire),
+            Overlay::Wiring(_) | Overlay::Guides(_) => None,
+        }
+    }
+
+    pub(crate) fn wiring(&self) -> Option<&Wiring<D>> {
+        match &self.overlay {
+            Overlay::Wiring(wiring) => Some(wiring),
+            Overlay::Guides(_) => None,
+        }
+    }
+}
+
+/// Returns the end of a wire at the pointer. The wire arrives from the side
+/// where its other end is.
+fn loose_anchor(pointer: Point, other: Point) -> Anchor {
+    let towards = other - pointer;
+    let side = if towards.x.abs() >= towards.y.abs() {
+        if towards.x > 0.0 {
+            Side::Right
+        } else {
+            Side::Left
+        }
+    } else if towards.y > 0.0 {
+        Side::Bottom
+    } else {
+        Side::Top
+    };
+    Anchor {
+        position: pointer,
+        side,
+    }
+}
+
+pub(crate) const fn corner_cursor(corner: Corner) -> CursorIcon {
+    match corner {
+        Corner::TopLeft | Corner::BottomRight => CursorIcon::ResizeNwSe,
+        Corner::TopRight | Corner::BottomLeft => CursorIcon::ResizeNeSw,
+    }
+}
+
+/// Returns the cursor for a segment, which moves sideways.
+pub(crate) fn segment_cursor(from: Point, to: Point) -> CursorIcon {
+    if from.y == to.y {
+        CursorIcon::ResizeVertical
+    } else {
+        CursorIcon::ResizeHorizontal
+    }
+}

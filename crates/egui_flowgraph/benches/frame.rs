@@ -67,7 +67,7 @@ impl Diagram for Model {
 fn time(
     name: &str,
     model: &Model,
-    mut change: impl FnMut(usize, &mut FlowgraphState<usize, usize>) -> Pos2,
+    mut change: impl FnMut(usize, &mut FlowgraphState<usize, u8, usize>) -> Pos2,
 ) {
     let context = egui::Context::default();
     let mut state = FlowgraphState::default();

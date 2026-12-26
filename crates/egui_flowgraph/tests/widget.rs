@@ -1,5 +1,7 @@
 //! Behaviour of the widget: selection, view, events and callbacks.
 
+mod common;
+
 use std::cell::Cell;
 
 use egui_flowgraph::egui::accesskit::Role;
@@ -14,6 +16,8 @@ use egui_flowgraph::geom::{
 use egui_flowgraph::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+
+use common::{begin_drag, button, click, double_click, drag};
 
 /// Row of blocks of 60 by 40, 120 apart, each wired to the next.
 struct Row {
@@ -65,7 +69,7 @@ type RowEvent = EventOf<Row>;
 /// One widget with everything that it reported.
 struct Pane {
     row: Row,
-    state: FlowgraphState<&'static str, usize>,
+    state: FlowgraphState<&'static str, u8, usize>,
     events: Vec<RowEvent>,
     hovered: Option<geom::HitOf<Row>>,
     transform: Option<Transform>,
@@ -130,48 +134,6 @@ fn harness(names: &[&'static str]) -> Harness<'static, Pane> {
 
 fn abc() -> Harness<'static, Pane> {
     harness(&["A", "B", "C"])
-}
-
-fn button<S>(h: &mut Harness<'_, S>, pos: Pos2, button: PointerButton, pressed: bool) {
-    h.event(Input::PointerButton {
-        pos,
-        button,
-        pressed,
-        modifiers: Modifiers::NONE,
-    });
-    h.step();
-}
-
-fn click<S>(h: &mut Harness<'_, S>, pos: Pos2) {
-    h.hover_at(pos);
-    button(h, pos, PointerButton::Primary, true);
-    button(h, pos, PointerButton::Primary, false);
-    h.run();
-}
-
-fn double_click<S>(h: &mut Harness<'_, S>, pos: Pos2) {
-    // A step takes 0.25 s, longer than the limit between two clicks.
-    h.ctx
-        .options_mut(|o| o.input_options.max_double_click_delay = 2.0);
-    click(h, pos);
-    click(h, pos);
-}
-
-/// Presses at `from` and moves by `by` without releasing.
-fn begin_drag<S>(h: &mut Harness<'_, S>, which: PointerButton, from: Pos2, by: Vec2) {
-    h.hover_at(from);
-    h.step();
-    button(h, from, which, true);
-    for i in 1_u8..=5 {
-        h.hover_at(from + by * (f32::from(i) / 5.0));
-        h.step();
-    }
-}
-
-fn drag<S>(h: &mut Harness<'_, S>, which: PointerButton, from: Pos2, by: Vec2) {
-    begin_drag(h, which, from, by);
-    button(h, from + by, which, false);
-    h.run();
 }
 
 fn wheel<S>(h: &mut Harness<'_, S>, delta: Vec2, modifiers: Modifiers) {
@@ -301,17 +263,6 @@ fn escape_cancels_the_marquee() {
     h.run();
     assert_eq!(h.state().selected(), (vec!["C"], vec![]));
     assert_eq!(h.state().events.len(), 1);
-}
-
-#[test]
-fn drag_from_a_block_draws_no_marquee() {
-    let mut h = abc();
-    let from = h.state().screen(30.0, 10.0);
-    drag(&mut h, PointerButton::Primary, from, vec2(-200.0, -100.0));
-    let from = h.state().screen(150.0, 10.0);
-    drag(&mut h, PointerButton::Primary, from, vec2(400.0, 200.0));
-    assert!(h.state().state.selection.is_empty());
-    assert!(h.state().events.is_empty());
 }
 
 #[test]

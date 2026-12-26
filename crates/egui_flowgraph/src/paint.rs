@@ -3,7 +3,11 @@
 use egui::{Align2, Color32, Mesh, Painter, Pos2, Shape, Stroke, StrokeKind, Visuals, pos2, vec2};
 
 use crate::appearance::{accent, ink, paint_text, valid_font_size};
-use crate::geom::{Anchor, Diagram, Junction, Path, Point, Routes, Scene, Side, Trunks};
+use crate::edit::{LooseEnd, Wiring};
+use crate::geom::{
+    Anchor, BlockOf, Corner, Diagram, Endpoint, EndpointOf, Guide, Junction, Path, Point, Rect,
+    Routes, Scene, Side, Trunks, WireOf,
+};
 use crate::{Appearance, BlockPainter, ItemState, Transform, WirePainter, WireStyle};
 
 /// Smallest distance between grid dots on the screen, in points.
@@ -12,6 +16,18 @@ const MIN_DOT_DISTANCE: f32 = 14.0;
 /// Shortest dash pattern on the screen, in points. Shorter ones look solid and
 /// take many shapes.
 const MIN_DASH_PATTERN: f32 = 1.5;
+
+/// Opacity of blocks and wires that a dragged wire cannot connect to.
+const DIMMED: f32 = 0.35;
+
+/// Side of the square handles on the screen, in points, up to a zoom of `1.0`.
+const HANDLE_SIZE: f32 = 8.0;
+
+/// Shortest wire segment with a handle on the screen, in points.
+const MIN_HANDLE_SEGMENT: f32 = 24.0;
+
+/// Radius of port marks on the screen, in points, up to a zoom of `1.0`.
+const PORT_MARK_RADIUS: f32 = 5.0;
 
 /// Inputs of a frame that all layers need.
 pub(crate) struct Paint<'a, D: Diagram> {
@@ -72,14 +88,25 @@ impl<D: Diagram> Paint<'_, D> {
         self.painter.add(Shape::mesh(mesh));
     }
 
-    pub(crate) fn blocks(&self, state: impl Fn(&D::BlockId) -> ItemState) {
+    /// Paints the blocks. During a wire drag, `wiring` dims those without a port
+    /// that the wire can connect to.
+    pub(crate) fn blocks(
+        &self,
+        wiring: Option<&Wiring<D>>,
+        state: impl Fn(&D::BlockId) -> ItemState,
+    ) {
         let font_size = valid_font_size(self.appearance.font_size());
+        let dimmed = self.dimmed_painter();
         for block in self.scene.blocks() {
             if !self.transform.rect_to_screen(block.rect).is_finite() {
                 continue;
             }
+            let painter = match wiring {
+                Some(wiring) if !wiring.concerns(block) => &dimmed,
+                _ => self.painter,
+            };
             self.appearance.paint_block(&BlockPainter {
-                painter: self.painter,
+                painter,
                 transform: self.transform,
                 block,
                 state: state(&block.id),
@@ -88,13 +115,13 @@ impl<D: Diagram> Paint<'_, D> {
             });
             for port in &block.ports {
                 if block.shows_port_names(port.direction) {
-                    self.port_name(block.anchor(port), font_size, &port.name);
+                    self.port_name(painter, block.anchor(port), font_size, &port.name);
                 }
             }
         }
     }
 
-    fn port_name(&self, anchor: Anchor, font_size: f32, name: &str) {
+    fn port_name(&self, painter: &Painter, anchor: Anchor, font_size: f32, name: &str) {
         let size = font_size * 0.85;
         let align = match anchor.side {
             Side::Left => Align2::LEFT_CENTER,
@@ -104,7 +131,7 @@ impl<D: Diagram> Paint<'_, D> {
         };
         let position = anchor.position + anchor.normal() * (size * -0.4);
         paint_text(
-            self.painter,
+            painter,
             &self.transform,
             self.transform.to_screen(position),
             align,
@@ -114,7 +141,23 @@ impl<D: Diagram> Paint<'_, D> {
         );
     }
 
-    pub(crate) fn wires(&self, state: impl Fn(&D::WireId) -> ItemState) {
+    fn dimmed_painter(&self) -> Painter {
+        let mut painter = self.painter.clone();
+        painter.multiply_opacity(DIMMED);
+        painter
+    }
+
+    /// Paints the wires, dimmed while the user draws another one.
+    pub(crate) fn wires(&self, dimmed: bool, state: impl Fn(&D::WireId) -> ItemState) {
+        if dimmed {
+            let painter = self.dimmed_painter();
+            let paint = Paint {
+                painter: &painter,
+                ..*self
+            };
+            paint.wires(false, state);
+            return;
+        }
         let font_size = valid_font_size(self.appearance.font_size());
         let wires: Vec<(ItemState, WireStyle)> = self
             .scene
@@ -233,11 +276,124 @@ impl<D: Diagram> Paint<'_, D> {
             .add(Shape::convex_polygon(points, style.color, Stroke::NONE));
     }
 
+    /// Paints a wire with a loose end, and marks the ports that it can connect
+    /// to. `rewired` is the existing wire that the scene lacks meanwhile.
+    pub(crate) fn wiring(&self, wiring: &Wiring<D>, rewired: Option<&WireOf<'_, D>>) {
+        let (caught, wire, path) = match &wiring.end {
+            LooseEnd::Origin { port, wire } => {
+                let index = self.index(wire);
+                let wire = index.map(|index| &self.scene.wires()[index]);
+                let path = index.and_then(|index| self.routes.path(index));
+                (Some(port), wire, path)
+            }
+            LooseEnd::Caught { port, path, .. } => (Some(port), rewired, path.as_ref()),
+            LooseEnd::Free { path, .. } => (None, rewired, path.as_ref()),
+        };
+        for port in &wiring.allowed {
+            // The arrowhead takes the place of the mark.
+            if caught != Some(port) {
+                self.port_mark(port);
+            }
+        }
+        if let Some(Ok(anchor)) = caught.map(|port| self.scene.anchor(port)) {
+            let center = self.transform.to_screen(anchor.position);
+            let scale = self.transform.mark_scale();
+            let stroke = Stroke::new(3.0 * scale, accent(self.visuals));
+            self.painter
+                .circle_stroke(center, PORT_MARK_RADIUS * 2.0 * scale, stroke);
+        }
+        if let Some(path) = path {
+            let style = wire.map_or_else(
+                || WireStyle::new(self.visuals),
+                |wire| self.appearance.wire_style(wire, self.visuals),
+            );
+            let selected = ItemState {
+                selected: true,
+                hovered: false,
+            };
+            let style = WireStyle {
+                dash: if caught.is_some() {
+                    vec![]
+                } else {
+                    vec![5.0, 4.0]
+                },
+                ..style.highlighted(selected, self.visuals)
+            };
+            let arrow = valid_font_size(self.appearance.font_size()) * 0.65;
+            self.line(path.points(), &style, arrow);
+            self.arrowhead(path.target(), arrow, &style);
+        }
+    }
+
+    fn index(&self, id: &D::WireId) -> Option<usize> {
+        self.scene.wires().iter().position(|wire| wire.id == *id)
+    }
+
+    /// Paints a ring around a port.
+    pub(crate) fn port_mark(&self, port: &EndpointOf<D>) {
+        if let Ok(anchor) = self.scene.anchor(port) {
+            let center = self.transform.to_screen(anchor.position);
+            let scale = self.transform.mark_scale();
+            let stroke = Stroke::new(2.0 * scale, accent(self.visuals));
+            let fill = self.visuals.panel_fill;
+            self.painter
+                .circle(center, PORT_MARK_RADIUS * scale, fill, stroke);
+        }
+    }
+
+    pub(crate) fn guides(&self, guides: &[Guide]) {
+        let stroke = Stroke::new(1.0, self.visuals.error_fg_color);
+        for guide in guides {
+            let ends = [guide.from, guide.to].map(|point| self.aligned(point, &stroke));
+            self.painter.line_segment(ends, stroke);
+        }
+    }
+
+    pub(crate) fn resize_handles(&self, rect: Rect) {
+        for corner in Corner::ALL {
+            self.handle(rect.corner(corner));
+        }
+    }
+
+    /// Paints a handle in the middle of each segment of a wire.
+    pub(crate) fn segment_handles(&self, id: &D::WireId) {
+        let Some(path) = self.index(id).and_then(|index| self.routes.path(index)) else {
+            return;
+        };
+        for (from, to) in path.segments() {
+            let length = (to.x - from.x).abs() + (to.y - from.y).abs();
+            if length * self.transform.scale() >= MIN_HANDLE_SEGMENT {
+                self.handle(from + (to - from) * 0.5);
+            }
+        }
+    }
+
+    fn handle(&self, center: Point) {
+        let scale = self.transform.mark_scale();
+        let stroke = Stroke::new(1.5 * scale, accent(self.visuals));
+        let center = self.aligned(center, &stroke);
+        let rect = egui::Rect::from_center_size(center, vec2(1.0, 1.0) * HANDLE_SIZE * scale);
+        let fill = self.visuals.extreme_bg_color;
+        self.painter.rect(rect, 0, fill, stroke, StrokeKind::Inside);
+    }
+
     pub(crate) fn marquee(&self, rect: egui::Rect) {
         let color = accent(self.visuals);
         let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 24);
         let stroke = Stroke::new(1.0, color);
         self.painter.rect(rect, 0, fill, stroke, StrokeKind::Inside);
+    }
+}
+
+impl<D: Diagram> Wiring<D> {
+    /// Returns whether the wire starts at the block or can end there.
+    fn concerns(&self, block: &BlockOf<'_, D>) -> bool {
+        let mut ports = block.ports.iter();
+        self.fixed.block == block.id
+            || ports.any(|port| {
+                let port = Endpoint::new(block.id.clone(), port.id.clone());
+                self.allowed.contains(&port)
+            })
     }
 }
 

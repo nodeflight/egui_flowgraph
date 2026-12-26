@@ -1,21 +1,63 @@
-//! Pointer input: pan, zoom, click and marquee.
+//! Pointer and keyboard input: pan, zoom, click, drag and keys.
 
-use egui::{CursorIcon, Key, PointerButton, Pos2, Response, Ui};
+use egui::{CursorIcon, Key, PointerButton, Pos2, Response, Ui, Vec2};
 
-use crate::geom::{Diagram, Hit, HitOf, Rect, Scene, enclosed, hit_test};
-use crate::state::{Drag, Item, MarqueeMode, Selection};
-use crate::{Event, EventOf, FlowgraphState, View};
+use crate::edit::{Edit, EditContext, corner_cursor, segment_cursor};
+use crate::geom::{
+    BlockOf, Diagram, Direction, EndpointOf, Hit, HitOf, Point, Rect, Route, Router, Routes, Scene,
+    Snapping, enclosed, hit_test,
+};
+use crate::state::{Drag, Gesture, Item, MarqueeMode, Selection, WireEnd};
+use crate::{Action, Event, EventOf, FlowgraphState, Transform, View};
 
-/// Pointer distance at which ports and wires are hit, in screen points.
-const HIT_TOLERANCE: f32 = 6.0;
+/// Pointer distance at which ports, corners and wires are hit, in screen
+/// points.
+const HIT_DISTANCE: f32 = 6.0;
+
+/// Distance at which a port catches the end of a dragged wire, in screen
+/// points.
+const CATCH_DISTANCE: f32 = 16.0;
+
+/// Distance at which dragged blocks align with others, in screen points.
+const SNAP_DISTANCE: f32 = 6.0;
+
+/// Limit of the distances above in a view that is zoomed out, in canvas units.
+/// Leaves room to grab a block between its ports.
+const MAX_CANVAS_DISTANCE: f32 = 16.0;
+
+/// Shortest side of a block with resize handles, in screen points. The handles
+/// of smaller blocks would leave no room to grab the block.
+const MIN_RESIZABLE: f32 = 24.0;
+
+/// Width of the border inside the widget where a drag moves the canvas, in
+/// screen points.
+const PAN_BORDER: f32 = 16.0;
+
+/// Speed of that movement per point of distance into the border, in points per
+/// second.
+const PAN_SPEED: f32 = 25.0;
+
+/// Largest distance that counts for the speed.
+const MAX_PAN_DEPTH: f32 = 2.0 * PAN_BORDER;
 
 /// Applies the input of one frame to `state` and `view`.
 pub(crate) struct Interaction<'a, D: Diagram> {
     pub(crate) ui: &'a Ui,
     pub(crate) response: &'a Response,
     pub(crate) scene: &'a Scene<'a, D>,
-    pub(crate) state: &'a mut FlowgraphState<D::BlockId, D::WireId>,
+    pub(crate) router: &'a dyn Router,
+    pub(crate) grid: Option<f32>,
+    /// Keys act on the selection.
+    pub(crate) keys: bool,
+    pub(crate) state: &'a mut FlowgraphState<D::BlockId, D::PortId, D::WireId>,
     pub(crate) view: &'a mut View,
+}
+
+/// Result of a frame.
+pub(crate) struct Outcome<D: Diagram> {
+    pub(crate) events: Vec<EventOf<D>>,
+    /// Edit to show in this frame, including the one in which it ends.
+    pub(crate) edit: Option<Edit<D>>,
 }
 
 /// Modifiers and keys that change the meaning of the pointer.
@@ -24,47 +66,59 @@ struct Keys {
     extend: bool,
     /// Pans with the primary button.
     space: bool,
+    /// Switches snapping off.
+    free: bool,
     escape: bool,
 }
 
+impl Keys {
+    fn new(ui: &Ui) -> Self {
+        // A focused widget, such as a text field, uses the space bar itself.
+        let focused = has_focus(ui);
+        ui.input(|i| Self {
+            extend: i.modifiers.shift || i.modifiers.command,
+            space: !focused && i.key_down(Key::Space),
+            free: i.modifiers.alt,
+            escape: i.key_pressed(Key::Escape),
+        })
+    }
+}
+
+fn has_focus(ui: &Ui) -> bool {
+    ui.memory(|memory| memory.focused().is_some())
+}
+
 impl<D: Diagram> Interaction<'_, D> {
-    /// Handles the input and returns the events of the frame.
-    pub(crate) fn run(&mut self) -> Vec<EventOf<D>> {
-        let keys = self.keys();
-        let mut events = vec![];
+    /// Handles the input of the frame.
+    pub(crate) fn run(mut self) -> Outcome<D> {
+        let keys = Keys::new(self.ui);
+        let mut outcome = Outcome {
+            events: vec![],
+            edit: None,
+        };
         if self.response.hovered() {
             self.scroll_and_zoom();
         }
-        events.extend(self.drag(&keys));
-        events.extend(self.click(&keys));
-        self.set_cursor(&keys);
-        events
+        if self.response.drag_started() {
+            // A drag that is still there ended while the widget was hidden.
+            self.cancel_drag();
+            self.state.session.drag = self.start_drag(&keys);
+        }
+        if self.state.session.drag.is_some() {
+            self.drag(&keys, &mut outcome);
+        } else {
+            outcome.events.extend(self.click(&keys));
+            outcome.events.extend(self.key_actions());
+        }
+        outcome
     }
 
-    /// Returns the item under the pointer; `None` during a drag.
-    pub(crate) fn hovered(&self) -> Option<HitOf<D>> {
-        if !self.response.hovered() || self.state.session.drag.is_some() {
-            return None;
-        }
-        self.hit(self.ui.input(|i| i.pointer.hover_pos())?)
+    fn transform(&self) -> Transform {
+        self.view.transform(self.response.rect)
     }
 
     fn hit(&self, position: Pos2) -> Option<HitOf<D>> {
-        let point = self.view.transform(self.response.rect).to_canvas(position);
-        let tolerance = HIT_TOLERANCE / self.view.zoom();
-        let routes = &self.state.session.routes;
-        // Blocks have no resize handles yet, so none are hit.
-        hit_test(self.scene, routes, point, tolerance, |_| false)
-    }
-
-    fn keys(&self) -> Keys {
-        // A focused widget, such as a text field, uses the space bar itself.
-        let focused = self.ui.memory(|memory| memory.focused().is_some());
-        self.ui.input(|i| Keys {
-            extend: i.modifiers.shift || i.modifiers.command,
-            space: !focused && i.key_down(Key::Space),
-            escape: i.key_pressed(Key::Escape),
-        })
+        hit(self.scene, self.state, &self.transform(), position)
     }
 
     fn scroll_and_zoom(&mut self) {
@@ -78,31 +132,35 @@ impl<D: Diagram> Interaction<'_, D> {
         if zoom != 1.0
             && let Some(pointer) = pointer
         {
-            let fixed = self.view.transform(self.response.rect).to_canvas(pointer);
+            let fixed = self.transform().to_canvas(pointer);
             *self.view = self.view.zoomed(zoom, fixed);
         }
     }
 
-    fn drag(&mut self, keys: &Keys) -> Option<EventOf<D>> {
-        if self.response.drag_started() {
-            self.state.session.drag = self.start_drag(keys);
-        }
-        let drag = self.state.session.drag.take()?;
-
+    fn drag(&mut self, keys: &Keys, outcome: &mut Outcome<D>) {
         // egui ends the drag in the frame of the Escape key. A drag that is not
         // reported any more ended while the widget was hidden.
         let released = self.response.drag_stopped() && !keys.escape;
         if !released && !self.response.dragged() {
-            self.cancel_drag(drag);
-            return None;
+            self.cancel_drag();
+            return;
+        }
+        // Unlike the latest position, this one exists when a finger is lifted.
+        let position = self.ui.input(|i| i.pointer.interact_pos());
+        if let Some(position) = position
+            && !released
+            && !matches!(self.state.session.drag, Some(Drag::Pan { .. }))
+        {
+            self.pan_at_border(position);
         }
 
-        let position = self.ui.input(|i| i.pointer.latest_pos());
+        let Some(drag) = self.state.session.drag.take() else {
+            return;
+        };
         match &drag {
             Drag::Pan { grabbed } => {
                 if let Some(position) = position {
-                    let transform = self.view.transform(self.response.rect);
-                    let offset = position - transform.to_screen(*grabbed);
+                    let offset = position - self.transform().to_screen(*grabbed);
                     *self.view = self.view.panned(offset);
                 }
             }
@@ -112,7 +170,7 @@ impl<D: Diagram> Interaction<'_, D> {
                 mode,
             } => {
                 if let Some(position) = position {
-                    let pointer = self.view.transform(self.response.rect).to_canvas(position);
+                    let pointer = self.transform().to_canvas(position);
                     let marquee = Rect::from_corners(*origin, pointer);
                     let items = enclosed(self.scene, &self.state.session.routes, marquee);
                     let selection = &mut self.state.selection;
@@ -123,43 +181,149 @@ impl<D: Diagram> Interaction<'_, D> {
                     selection.extend(items);
                 }
                 if released && self.state.selection != *before {
-                    return Some(Event::SelectionChanged);
+                    outcome.events.push(Event::SelectionChanged);
+                }
+            }
+            Drag::Edit { gesture, before } => {
+                if let Some(position) = position {
+                    let Some(edit) = self.edit(gesture, position, keys) else {
+                        // The application removed the item.
+                        self.state.session.drag = Some(drag);
+                        self.cancel_drag();
+                        return;
+                    };
+                    outcome.edit = Some(edit);
+                }
+                if released {
+                    let event = outcome.edit.as_ref().and_then(|edit| edit.event.clone());
+                    let selected = self.state.selection != *before;
+                    let event = event.or(selected.then_some(Event::SelectionChanged));
+                    outcome.events.extend(event);
+                    // The application changes the diagram after this frame.
+                    self.ui.ctx().request_repaint();
                 }
             }
         }
         if !released {
             self.state.session.drag = Some(drag);
         }
-        None
     }
 
-    fn start_drag(&self, keys: &Keys) -> Option<Drag<D::BlockId, D::WireId>> {
+    fn edit(
+        &self,
+        gesture: &Gesture<D::BlockId, D::PortId, D::WireId>,
+        position: Pos2,
+        keys: &Keys,
+    ) -> Option<Edit<D>> {
+        let transform = self.transform();
+        let snapping = Snapping {
+            grid: self.grid,
+            threshold: canvas_distance(SNAP_DISTANCE, &transform),
+        };
+        EditContext {
+            scene: self.scene,
+            router: self.router,
+            selection: &self.state.selection,
+            snapping: (!keys.free).then_some(snapping),
+            pointer: transform.to_canvas(position),
+            inside: self.response.rect.contains(position),
+            catch_distance: canvas_distance(CATCH_DISTANCE, &transform),
+        }
+        .edit(gesture)
+    }
+
+    /// Moves the canvas while a drag is at the border of the widget or outside.
+    fn pan_at_border(&mut self, position: Pos2) {
+        let rect = self.response.rect;
+        let depth = |position: Pos2| {
+            let border = (rect.size() / 4.0).min(Vec2::splat(PAN_BORDER));
+            let before = (rect.min + border - position).max(Vec2::ZERO);
+            let behind = (position - (rect.max - border)).max(Vec2::ZERO);
+            [before, behind].map(|depth| depth.min(Vec2::splat(MAX_PAN_DEPTH)))
+        };
+        // A drag that starts in the border moves the canvas only when it goes
+        // further out.
+        let press = self.ui.input(|i| i.pointer.press_origin());
+        let [before, behind] = depth(position);
+        let [press_before, press_behind] = press.map_or([Vec2::ZERO; 2], depth);
+        let speed =
+            (before - press_before).max(Vec2::ZERO) - (behind - press_behind).max(Vec2::ZERO);
+        if speed != Vec2::ZERO {
+            let time = self.ui.input(|i| i.stable_dt).min(0.1);
+            *self.view = self.view.panned(speed * PAN_SPEED * time);
+            self.ui.ctx().request_repaint();
+        }
+    }
+
+    fn start_drag(&mut self, keys: &Keys) -> Option<Drag<D::BlockId, D::PortId, D::WireId>> {
         // The drag starts after the pointer has moved some distance. The item
         // that the user aimed at is where the button went down.
         let press = self.ui.input(|i| i.pointer.press_origin())?;
-        let origin = self.view.transform(self.response.rect).to_canvas(press);
+        let grabbed = self.transform().to_canvas(press);
         let started_by = |button| self.response.drag_started_by(button);
         if started_by(PointerButton::Middle) || (started_by(PointerButton::Primary) && keys.space) {
-            return Some(Drag::Pan { grabbed: origin });
+            return Some(Drag::Pan { grabbed });
         }
-        if started_by(PointerButton::Primary) && self.hit(press).is_none() {
-            return Some(Drag::Marquee {
-                origin,
-                before: self.state.selection.clone(),
-                mode: if keys.extend {
-                    MarqueeMode::Extend
-                } else {
-                    MarqueeMode::Replace
-                },
-            });
+        if !started_by(PointerButton::Primary) {
+            return None;
         }
-        None
+
+        let before = self.state.selection.clone();
+        let hit = self.hit(press);
+        let gesture = match &hit {
+            None => {
+                return Some(Drag::Marquee {
+                    origin: grabbed,
+                    before,
+                    mode: if keys.extend {
+                        MarqueeMode::Extend
+                    } else {
+                        MarqueeMode::Replace
+                    },
+                });
+            }
+            Some(Hit::ResizeCorner { block, corner }) => Gesture::Resize {
+                grabbed,
+                block: block.clone(),
+                corner: *corner,
+            },
+            Some(Hit::Port(port)) => port_gesture(self.scene, &before, port),
+            Some(hit @ Hit::Wire { wire, segment }) => {
+                self.select_for_drag(hit, keys);
+                Gesture::Segment {
+                    grabbed,
+                    wire: wire.clone(),
+                    segment: *segment,
+                }
+            }
+            Some(hit @ Hit::Block(_)) => {
+                self.select_for_drag(hit, keys);
+                Gesture::Move { grabbed }
+            }
+        };
+        Some(Drag::Edit { gesture, before })
     }
 
-    fn cancel_drag(&mut self, drag: Drag<D::BlockId, D::WireId>) {
-        match drag {
-            Drag::Pan { .. } => {}
-            Drag::Marquee { before, .. } => self.state.selection = before,
+    /// Selects the item unless it is selected.
+    fn select_for_drag(&mut self, hit: &HitOf<D>, keys: &Keys) {
+        let selection = &mut self.state.selection;
+        if !selection.contains(hit) {
+            if keys.extend {
+                selection.toggle(hit);
+            } else {
+                selection.select_only(hit);
+            }
+        }
+    }
+
+    /// Ends the drag, if any, and restores the selection.
+    fn cancel_drag(&mut self) {
+        match self.state.session.drag.take() {
+            None | Some(Drag::Pan { .. }) => {}
+            Some(Drag::Marquee { before, .. } | Drag::Edit { before, .. }) => {
+                self.state.selection = before;
+                self.state.selection.retain_existing(self.scene);
+            }
         }
     }
 
@@ -175,11 +339,9 @@ impl<D: Diagram> Interaction<'_, D> {
         let hit = self.hit(position);
         if self.response.double_clicked()
             && !keys.extend
-            && let Some(hit) = &hit
-            && let Item::Block(block) = Item::of(hit)
+            && let Some(event) = hit.as_ref().and_then(|hit| self.double_click(hit))
         {
-            let block = block.clone();
-            return Some(Event::Open { block });
+            return Some(event);
         }
 
         let before = self.state.selection.clone();
@@ -191,6 +353,18 @@ impl<D: Diagram> Interaction<'_, D> {
             None => selection.clear(),
         }
         (*selection != before).then_some(Event::SelectionChanged)
+    }
+
+    fn double_click(&self, hit: &HitOf<D>) -> Option<EventOf<D>> {
+        match Item::of(hit) {
+            Item::Block(block) => Some(Event::Open {
+                block: block.clone(),
+            }),
+            Item::Wire(wire) => {
+                let is_manual = matches!(self.scene.wire(wire)?.route, Route::Manual(_));
+                is_manual.then(|| Event::ClearRoute { wire: wire.clone() })
+            }
+        }
     }
 
     fn context_menu(&mut self, position: Pos2) -> EventOf<D> {
@@ -205,24 +379,189 @@ impl<D: Diagram> Interaction<'_, D> {
         }
         Event::ContextMenu {
             target,
-            position: self.view.transform(self.response.rect).to_canvas(position),
+            position: self.transform().to_canvas(position),
         }
     }
 
-    fn set_cursor(&self, keys: &Keys) {
-        let icon = match &self.state.session.drag {
-            Some(Drag::Pan { .. }) => CursorIcon::Grabbing,
-            Some(Drag::Marquee { .. }) => CursorIcon::Crosshair,
-            None if self.response.hovered() && keys.space => CursorIcon::Grab,
-            None => return,
+    /// Returns the events of the keys for the selection.
+    fn key_actions(&self) -> Vec<EventOf<D>> {
+        if !self.keys || !self.response.hovered() || has_focus(self.ui) {
+            return vec![];
+        }
+        let actions: Vec<Action> = self.ui.input(|i| {
+            let pressed = i.events.iter().filter_map(|event| match event {
+                // A held key acts once.
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } if modifiers.is_none() => Action::of_key(*key),
+                _ => None,
+            });
+            pressed.collect()
+        });
+        let events = actions.into_iter();
+        events
+            .filter_map(|action| action.event(&self.state.selection))
+            .collect()
+    }
+}
+
+/// Returns the item at a screen position.
+fn hit<D: Diagram>(
+    scene: &Scene<'_, D>,
+    state: &FlowgraphState<D::BlockId, D::PortId, D::WireId>,
+    transform: &Transform,
+    position: Pos2,
+) -> Option<HitOf<D>> {
+    let point = transform.to_canvas(position);
+    let routes = &state.session.routes;
+    let resizable = resizable_block(scene, &state.selection, transform);
+    let hit = hit_test(
+        scene,
+        routes,
+        point,
+        canvas_distance(HIT_DISTANCE * transform.mark_scale(), transform),
+        |id| resizable.is_some_and(|block| block.id == *id),
+    )?;
+    // The selected wire shows its handles on trunks that it shares with others,
+    // so it wins there.
+    if let Hit::Wire { wire, .. } = &hit
+        && let Some(selected) = state.selection.single_wire()
+        && let Some((_, distance)) = nearest_segment(scene, routes, wire, point)
+        && let Some((segment, selected_distance)) = nearest_segment(scene, routes, selected, point)
+        && selected_distance <= distance
+    {
+        return Some(Hit::Wire {
+            wire: selected.clone(),
+            segment,
+        });
+    }
+    Some(hit)
+}
+
+fn nearest_segment<D: Diagram>(
+    scene: &Scene<'_, D>,
+    routes: &Routes<D::WireId>,
+    id: &D::WireId,
+    point: Point,
+) -> Option<(usize, f32)> {
+    let index = scene.wires().iter().position(|wire| wire.id == *id)?;
+    Some(routes.path(index)?.nearest_segment(point))
+}
+
+fn canvas_distance(points: f32, transform: &Transform) -> f32 {
+    (points / transform.scale()).min(MAX_CANVAS_DISTANCE)
+}
+
+/// Returns the block that has resize handles.
+pub(crate) fn resizable_block<'s, 'a, D: Diagram>(
+    scene: &'s Scene<'a, D>,
+    selection: &Selection<D::BlockId, D::WireId>,
+    transform: &Transform,
+) -> Option<&'s BlockOf<'a, D>> {
+    let block = scene.block(selection.single_block()?)?;
+    let size = transform.rect_to_screen(block.rect).size();
+    (size.min_elem() >= MIN_RESIZABLE && scene.diagram().min_size(block).is_some()).then_some(block)
+}
+
+/// Returns the item under the pointer.
+pub(crate) fn hovered<D: Diagram>(
+    ui: &Ui,
+    response: &Response,
+    scene: &Scene<'_, D>,
+    state: &FlowgraphState<D::BlockId, D::PortId, D::WireId>,
+    transform: &Transform,
+) -> Option<HitOf<D>> {
+    if !response.hovered() {
+        return None;
+    }
+    let position = ui.input(|i| i.pointer.hover_pos())?;
+    hit(scene, state, transform, position)
+}
+
+/// Returns the drag that starts at a port.
+fn port_gesture<D: Diagram>(
+    scene: &Scene<'_, D>,
+    selection: &Selection<D::BlockId, D::WireId>,
+    port: &EndpointOf<D>,
+) -> Gesture<D::BlockId, D::PortId, D::WireId> {
+    let is_input = scene
+        .port(port)
+        .is_ok_and(|port| port.port.direction == Direction::Input);
+    let selected = selection.single_wire();
+    let is_selected = |id: &D::WireId| selected == Some(id);
+    let mut wires = scene.wires().iter().rev().filter(|wire| {
+        let (end, other) = if is_input {
+            (&wire.target, &wire.source)
+        } else {
+            (&wire.source, &wire.target)
         };
-        self.ui.ctx().set_cursor_icon(icon);
+        // A wire whose other end is missing is not visible.
+        end == port && scene.port(other).is_ok()
+    });
+    let wire = if is_input {
+        // The topmost, unless another one is selected.
+        let topmost = wires.next();
+        let selected = wires.find(|wire| is_selected(&wire.id));
+        selected.or(topmost)
+    } else {
+        wires.find(|wire| is_selected(&wire.id))
+    };
+    match wire {
+        Some(wire) => Gesture::Reconnect {
+            wire: wire.id.clone(),
+            end: if is_input {
+                WireEnd::Target
+            } else {
+                WireEnd::Source
+            },
+        },
+        None => Gesture::Connect { from: port.clone() },
+    }
+}
+
+/// Returns the cursor for what a drag does or would do; `None` for the default.
+pub(crate) fn cursor<D: Diagram>(
+    ui: &Ui,
+    response: &Response,
+    scene: &Scene<'_, D>,
+    state: &FlowgraphState<D::BlockId, D::PortId, D::WireId>,
+    edit: Option<&Edit<D>>,
+    hovered: Option<&HitOf<D>>,
+) -> Option<CursorIcon> {
+    if let Some(edit) = edit {
+        return Some(edit.cursor);
+    }
+    match &state.session.drag {
+        Some(Drag::Pan { .. }) => return Some(CursorIcon::Grabbing),
+        Some(Drag::Marquee { .. }) => return Some(CursorIcon::Crosshair),
+        Some(Drag::Edit { .. }) => return None,
+        None => {}
+    }
+    if response.hovered() && Keys::new(ui).space {
+        return Some(CursorIcon::Grab);
+    }
+    match hovered? {
+        Hit::ResizeCorner { corner, .. } => Some(corner_cursor(*corner)),
+        Hit::Port(port) => match port_gesture(scene, &state.selection, port) {
+            Gesture::Reconnect { .. } => Some(CursorIcon::Grab),
+            _ => Some(CursorIcon::Crosshair),
+        },
+        Hit::Wire { wire, segment } => {
+            let index = scene.wires().iter().position(|w| w.id == *wire)?;
+            let (from, to) = state.session.routes.path(index)?.segments().nth(*segment)?;
+            Some(segment_cursor(from, to))
+        }
+        Hit::Block(_) => Some(CursorIcon::Move),
     }
 }
 
 /// Selects one block, as a click without modifiers does.
 pub(crate) fn select_block<D: Diagram>(
-    state: &mut FlowgraphState<D::BlockId, D::WireId>,
+    state: &mut FlowgraphState<D::BlockId, D::PortId, D::WireId>,
     block: &D::BlockId,
 ) -> Option<EventOf<D>> {
     let before = state.selection.clone();

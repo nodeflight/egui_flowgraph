@@ -9,6 +9,7 @@
 //! | `control_loop/model.rs` | The model of the application and its `Diagram` implementation |
 //! | `control_loop/symbols.rs` | Block symbols, wire styles and the delay badge |
 //! | `control_loop/app.rs` | The window: widget, events, context menu |
+//! | `control_loop/history.rs` | Undo and redo |
 
 #[path = "control_loop/app.rs"]
 mod app;

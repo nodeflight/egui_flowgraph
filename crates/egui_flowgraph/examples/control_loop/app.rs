@@ -1,18 +1,21 @@
 //! Window with the diagram, a toolbar and the parameters of an opened block.
 
+mod history;
 pub mod model;
 mod symbols;
 
 use egui_flowgraph::geom::{Endpoint, Hit};
-use egui_flowgraph::{Event, Flowgraph, FlowgraphState, Viewport, egui};
+use egui_flowgraph::{Action, Event, Flowgraph, FlowgraphState, Viewport, egui};
 
+use history::{Change, History};
 use model::{BlockId, ControlLoop, Kind, PortId, WireId};
 use symbols::Symbols;
 
 /// The application owns the model and the state of the widget.
 pub struct App {
     pub model: ControlLoop,
-    pub state: FlowgraphState<BlockId, WireId>,
+    pub state: FlowgraphState<BlockId, PortId, WireId>,
+    history: History,
     /// Block whose parameters are shown.
     pub opened: Option<BlockId>,
     /// Item for which the context menu was opened.
@@ -24,6 +27,7 @@ impl Default for App {
         Self {
             model: ControlLoop::example(),
             state: FlowgraphState::default(),
+            history: History::default(),
             opened: None,
             menu_target: None,
         }
@@ -41,6 +45,7 @@ pub fn install_fonts(ctx: &egui::Context) {
 
 impl App {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        self.shortcuts(ui);
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.diagram(ui));
         self.parameters(ui);
@@ -57,13 +62,83 @@ impl App {
         output.response.context_menu(|ui| self.context_menu(ui));
     }
 
-    /// Turns an action of the user into a change of the application.
+    /// Turns an action of the user into a change of the application. Each change
+    /// of the model is one undo step.
     fn apply(&mut self, event: Event<BlockId, PortId, WireId>) {
         match event {
             // The state holds the selection, and the toolbar reads it there.
             Event::SelectionChanged => {}
             Event::Open { block } => self.opened = Some(block),
             Event::ContextMenu { target, .. } => self.menu_target = target,
+
+            Event::Move {
+                blocks,
+                offset,
+                wires,
+            } => self.change(|model| model.translate(&blocks, &wires, offset)),
+            Event::Resize { block, rect } => self.change(|model| model.resize(block, rect)),
+            Event::Rotate { blocks } => self.change(|model| model.rotate(&blocks)),
+            Event::Flip { blocks } => self.change(|model| model.flip(&blocks)),
+            Event::Delete { blocks, wires } => self.change(|model| model.remove(&blocks, &wires)),
+
+            Event::Connect { source, target } => self.change(|model| model.connect(source, target)),
+            Event::Reconnect {
+                wire,
+                source,
+                target,
+            } => self.change(|model| model.reconnect(wire, source, target)),
+            Event::Disconnect { wire } => self.change(|model| model.remove(&[], &[wire])),
+            Event::SetRoute { wire, bends } => self.change(|model| model.set_bends(wire, bends)),
+            Event::ClearRoute { wire } => self.change(|model| model.set_bends(wire, vec![])),
+        }
+    }
+
+    /// Changes the model as one undo step.
+    fn change<R>(&mut self, change: impl FnOnce(&mut ControlLoop) -> R) {
+        self.history.record(Change::Command, self.model.clone());
+        change(&mut self.model);
+    }
+
+    fn undo(&mut self) {
+        self.history.undo(&mut self.model);
+    }
+
+    fn redo(&mut self) {
+        self.history.redo(&mut self.model);
+    }
+
+    fn shortcuts(&mut self, ui: &egui::Ui) {
+        // Text fields have their own undo.
+        if ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+        use egui::{Key, Modifiers};
+        let pressed = |modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
+        // The shortcut with more modifiers comes first, because the other one
+        // ignores Shift.
+        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+            || pressed(Modifiers::COMMAND, Key::Y)
+        {
+            self.redo();
+        } else if pressed(Modifiers::COMMAND, Key::Z) {
+            self.undo();
+        }
+    }
+
+    /// Shows buttons for the actions that also have keys.
+    fn action_buttons(&mut self, ui: &mut egui::Ui) {
+        for (label, action) in [
+            ("Rotate", Action::Rotate),
+            ("Flip", Action::Flip),
+            ("Delete", Action::Delete),
+        ] {
+            let event = action.event(&self.state.selection);
+            let button = ui.add_enabled(event.is_some(), egui::Button::new(label));
+            if button.clicked()
+                && let Some(event) = event
+            {
+                self.apply(event);
+            }
         }
     }
 
@@ -77,17 +152,21 @@ impl App {
                 if ui.button("Parameters").clicked() {
                     self.opened = Some(block);
                 }
-                if ui.button("Flip").clicked()
-                    && let Some(element) = self.model.element_mut(block)
-                {
-                    element.orientation = element.orientation.flipped();
-                }
+                ui.separator();
+                self.action_buttons(ui);
             }
             Some(Hit::Wire { wire, .. }) => {
                 let mut delayed = self.model.is_delayed(wire);
                 if ui.checkbox(&mut delayed, "Delay by one step").clicked() {
-                    self.model.toggle_delay(wire);
+                    self.change(|model| model.toggle_delay(wire));
                 }
+                let has_bends = self.model.has_bends(wire);
+                let button = egui::Button::new("Route automatically");
+                if ui.add_enabled(has_bends, button).clicked() {
+                    self.apply(Event::ClearRoute { wire });
+                }
+                ui.separator();
+                self.action_buttons(ui);
             }
             None => {
                 if ui.button("Fit to window").clicked() {
@@ -95,16 +174,19 @@ impl App {
                 }
             }
         }
-        if !self.state.selection.is_empty() {
-            ui.separator();
-            if ui.button("Delete").clicked() {
-                self.model.remove(&self.state.selection);
-            }
-        }
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            let undo = egui::Button::new("Undo");
+            if ui.add_enabled(self.history.can_undo(), undo).clicked() {
+                self.undo();
+            }
+            let redo = egui::Button::new("Redo");
+            if ui.add_enabled(self.history.can_redo(), redo).clicked() {
+                self.redo();
+            }
+            ui.separator();
             if ui.button("Fit").clicked() {
                 self.state.viewport = Viewport::Fit;
             }
@@ -127,18 +209,27 @@ impl App {
     }
 
     fn parameters(&mut self, ui: &mut egui::Ui) {
-        let Some(element) = self.opened.and_then(|id| self.model.element_mut(id)) else {
+        let Some(id) = self.opened else {
+            return;
+        };
+        let before = self.model.clone();
+        let Some(element) = self.model.element_mut(id) else {
+            self.opened = None;
             return;
         };
         let mut open = true;
+        let mut changed = false;
         egui::Window::new("Parameters")
             .open(&mut open)
             .resizable(false)
+            .anchor(egui::Align2::LEFT_BOTTOM, [16.0, -16.0])
             .show(ui.ctx(), |ui| {
                 egui::Grid::new("parameters").num_columns(2).show(ui, |ui| {
                     let label = ui.label("Name");
-                    ui.text_edit_singleline(&mut element.name)
+                    let field = ui
+                        .text_edit_singleline(&mut element.name)
                         .labelled_by(label.id);
+                    changed |= field.changed();
                     ui.end_row();
                     let (name, value) = match &mut element.kind {
                         Kind::Setpoint { value } => ("Value", value),
@@ -146,11 +237,16 @@ impl App {
                         _ => return,
                     };
                     let label = ui.label(name);
-                    ui.add(egui::DragValue::new(value).speed(0.1))
+                    let field = ui
+                        .add(egui::DragValue::new(value).speed(0.1))
                         .labelled_by(label.id);
+                    changed |= field.changed();
                     ui.end_row();
                 });
             });
+        if changed {
+            self.history.record(Change::Parameters(id), before);
+        }
         if !open {
             self.opened = None;
         }

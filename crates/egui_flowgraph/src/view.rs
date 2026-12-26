@@ -137,6 +137,13 @@ impl Transform {
         self.scale
     }
 
+    /// Returns the factor for handles, port marks and hit distances, whose size
+    /// is otherwise fixed on the screen. In a view that is zoomed in, they grow
+    /// slower than the lines that they lie on, and stay visible.
+    pub(crate) fn mark_scale(&self) -> f32 {
+        self.scale.max(1.0).sqrt()
+    }
+
     /// Converts a canvas point to a screen position.
     pub fn to_screen(&self, point: Point) -> Pos2 {
         self.origin + vec2(point.x, point.y) * self.scale
