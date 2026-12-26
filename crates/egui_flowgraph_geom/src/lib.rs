@@ -22,7 +22,7 @@
 //!   of all wires between frames, and [`Trunks`] finds the sections that wires
 //!   from the same output share.
 //! - [`hit_test`] returns the item at a point, and [`enclosed`] the items inside
-//!   a rectangle.
+//!   a rectangle. [`bounds`] returns the rectangle around the diagram.
 //! - [`Snapping`] aligns dragged rectangles with other blocks and a grid.
 //! - [`render_svg`] exports the diagram, with an [`SvgStyle`] for symbols and
 //!   wire styles of the application.
@@ -128,14 +128,14 @@ mod svg;
 #[cfg(test)]
 mod testing;
 
-pub use hit::{Enclosed, Hit, HitOf, enclosed, hit_test};
+pub use hit::{Enclosed, Hit, HitOf, bounds, enclosed, hit_test};
 pub use junctions::{Junction, Stroke, Trunks};
 pub use model::{
     Bends, Block, BlockOf, Diagram, Direction, Endpoint, EndpointOf, Port, PortRefOf, Route, Wire,
     WireOf,
 };
 pub use orientation::{Orientation, Side};
-pub use path::Path;
+pub use path::{Path, PathPoint};
 pub use router::{DEFAULT_STUB, RouteRequest, Router, SimpleRouter};
 pub use routes::Routes;
 pub use scene::{Anchor, Connection, EndpointError, PortRef, Scene};

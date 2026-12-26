@@ -15,6 +15,15 @@ pub struct Path {
     points: Vec<Point>,
 }
 
+/// Point on a [`Path`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PathPoint {
+    /// Position on the canvas.
+    pub position: Point,
+    /// Direction in which the wire runs at the point.
+    pub direction: Side,
+}
+
 impl Path {
     /// Connects two ports through `corners`, ordered from source to target.
     ///
@@ -71,6 +80,37 @@ impl Path {
     /// input.
     pub fn segments(&self) -> impl Iterator<Item = (Point, Point)> {
         self.points.windows(2).map(|pair| (pair[0], pair[1]))
+    }
+
+    /// Returns the length along all segments.
+    pub fn length(&self) -> f32 {
+        self.segments().map(|(a, b)| segment_length(a, b)).sum()
+    }
+
+    /// Returns the point at `distance` along the path, measured from the
+    /// output.
+    ///
+    /// Distances beyond an end give that end, and NaN gives the output.
+    /// Decorations near the input subtract from [`length`](Path::length).
+    pub fn point_at(&self, distance: f32) -> PathPoint {
+        let mut rest = distance.max(0.0);
+        let last = self.points.len() - 2;
+        for (i, (a, b)) in self.segments().enumerate() {
+            let length = segment_length(a, b);
+            if rest <= length || i == last {
+                let direction = towards(a, b);
+                return PathPoint {
+                    position: if rest < length {
+                        a + direction.normal() * rest
+                    } else {
+                        b
+                    },
+                    direction,
+                };
+            }
+            rest -= length;
+        }
+        unreachable!("a path has at least one segment")
     }
 
     /// Returns the position and side of the output.
@@ -132,7 +172,7 @@ impl Path {
         let first = segment == 0;
         let last = segment + 2 == self.points.len();
         let along = towards(a, b).normal();
-        let length = (b.x - a.x).abs() + (b.y - a.y).abs();
+        let length = segment_length(a, b);
         // A single segment keeps a piece at both ends and a part that moves.
         let kept = positive_stub(stub).min(length / if first && last { 3.0 } else { 2.0 });
 
@@ -184,6 +224,10 @@ pub(crate) fn direction(from: Point, to: Point) -> Option<Side> {
 
 fn towards(from: Point, to: Point) -> Side {
     direction(from, to).expect("path segments are axis-parallel and have a length")
+}
+
+fn segment_length(a: Point, b: Point) -> f32 {
+    (b.x - a.x).abs() + (b.y - a.y).abs()
 }
 
 pub(crate) const fn is_horizontal(side: Side) -> bool {
@@ -305,6 +349,30 @@ mod tests {
         );
         assert_eq!(path.source(), s);
         assert_eq!(path.target(), t);
+    }
+
+    #[test]
+    fn point_at_follows_the_segments() {
+        let (s, t) = (
+            anchor(0.0, 0.0, Side::Right),
+            anchor(100.0, 40.0, Side::Left),
+        );
+        let path = through(s, t, &[(50.0, 0.0), (50.0, 40.0)]);
+        assert_eq!(path.length(), 140.0);
+        for (distance, x, y, direction) in [
+            (-5.0, 0.0, 0.0, Side::Right),
+            (f32::NAN, 0.0, 0.0, Side::Right),
+            (20.0, 20.0, 0.0, Side::Right),
+            (60.0, 50.0, 10.0, Side::Bottom),
+            (path.length() - 10.0, 90.0, 40.0, Side::Right),
+            (f32::INFINITY, 100.0, 40.0, Side::Right),
+        ] {
+            let expected = PathPoint {
+                position: Point::new(x, y),
+                direction,
+            };
+            assert_eq!(path.point_at(distance), expected, "{distance}");
+        }
     }
 
     #[test]

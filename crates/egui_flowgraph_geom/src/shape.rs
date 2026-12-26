@@ -170,6 +170,14 @@ impl Rect {
             && self.max.y > other.min.y
     }
 
+    /// Returns the smallest rectangle that contains both rectangles.
+    pub fn union(&self, other: &Rect) -> Self {
+        Self {
+            min: Point::new(self.min.x.min(other.min.x), self.min.y.min(other.min.y)),
+            max: Point::new(self.max.x.max(other.max.x), self.max.y.max(other.max.y)),
+        }
+    }
+
     /// Returns the rectangle grown by `margin` on every side.
     pub fn expanded(&self, margin: f32) -> Self {
         let margin = Vec2::new(margin, margin);

@@ -142,6 +142,20 @@ pub fn enclosed<D: Diagram>(
     }
 }
 
+/// Returns the smallest rectangle around all blocks and wires; `None` if there
+/// are none.
+///
+/// Blocks without finite coordinates are left out. `routes` belongs to
+/// `scene`.
+pub fn bounds<D: Diagram>(scene: &Scene<'_, D>, routes: &Routes<D::WireId>) -> Option<Rect> {
+    let blocks = scene.blocks().iter().map(|block| block.rect);
+    let segments = routes.iter().flat_map(|(_, path)| path.segments());
+    blocks
+        .filter(Rect::is_finite)
+        .chain(segments.map(|(a, b)| Rect::from_corners(a, b)))
+        .reduce(|a, b| a.union(&b))
+}
+
 /// Nearest item within a distance. The first of equally near items stays.
 struct Nearest<T> {
     limit: f32,
@@ -215,6 +229,23 @@ mod tests {
         }
         assert_eq!(hit(&diagram, 55.0, 14.5, &[]), None);
         assert_eq!(hit(&diagram, 20.0, -1.0, &[]), None);
+    }
+
+    #[test]
+    fn bounds_contain_blocks_and_wires() {
+        let bounds_of = |diagram: &TestDiagram| {
+            let scene = Scene::new(diagram);
+            let mut routes = Routes::new();
+            routes.update(&scene, &SimpleRouter::default());
+            bounds(&scene, &routes)
+        };
+        assert_eq!(bounds_of(&TestDiagram::default()), None);
+        let mut diagram = pair();
+        assert_eq!(bounds_of(&diagram), Some(rect(0.0, 0.0, 140.0, 70.0)));
+        diagram.wires[0].bends = points(&[(60.0, -50.0), (80.0, -50.0)]);
+        assert_eq!(bounds_of(&diagram), Some(rect(0.0, -50.0, 140.0, 120.0)));
+        diagram.blocks[1].rect = rect(f32::NAN, 0.0, 10.0, 10.0);
+        assert_eq!(bounds_of(&diagram), Some(rect(0.0, 0.0, 40.0, 20.0)));
     }
 
     #[test]
