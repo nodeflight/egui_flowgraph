@@ -21,6 +21,8 @@
 //! - A [`Path`] is the resolved geometry of a wire. [`Routes`] caches the paths
 //!   of all wires between frames, and [`Trunks`] finds the sections that wires
 //!   from the same output share.
+//! - [`hit_test`] returns the item at a point, and [`enclosed`] the items inside
+//!   a rectangle.
 //! - [`Diagram::can_connect`] decides which ports connect.
 //!
 //! Coordinates are `f32` in units of the application, with `y` growing
@@ -109,6 +111,7 @@
 //! # Ok::<(), EndpointError<u32, &'static str>>(())
 //! ```
 
+mod hit;
 mod junctions;
 mod model;
 mod orientation;
@@ -120,6 +123,7 @@ mod shape;
 #[cfg(test)]
 mod testing;
 
+pub use hit::{Enclosed, Hit, HitOf, enclosed, hit_test};
 pub use junctions::{Junction, Stroke, Trunks};
 pub use model::{
     Bends, Block, BlockOf, Diagram, Direction, Endpoint, EndpointOf, Port, PortRefOf, Route, Wire,
