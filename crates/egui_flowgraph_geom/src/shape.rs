@@ -18,6 +18,10 @@ impl Point {
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
+
+    pub(crate) const fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
 }
 
 /// Displacement between two points, or a size.
@@ -58,6 +62,29 @@ impl Mul<f32> for Vec2 {
     fn mul(self, rhs: f32) -> Vec2 {
         Vec2::new(self.x * rhs, self.y * rhs)
     }
+}
+
+/// Corner of a rectangle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Corner {
+    /// Smallest `x` and smallest `y`.
+    TopLeft,
+    /// Largest `x` and smallest `y`.
+    TopRight,
+    /// Smallest `x` and largest `y`.
+    BottomLeft,
+    /// Largest `x` and largest `y`.
+    BottomRight,
+}
+
+impl Corner {
+    /// All corners.
+    pub const ALL: [Corner; 4] = [
+        Corner::TopLeft,
+        Corner::TopRight,
+        Corner::BottomLeft,
+        Corner::BottomRight,
+    ];
 }
 
 /// Axis-aligned rectangle on the canvas.
@@ -105,6 +132,40 @@ impl Rect {
         self.min + self.size() * 0.5
     }
 
+    /// Returns the position of `corner`.
+    pub const fn corner(&self, corner: Corner) -> Point {
+        match corner {
+            Corner::TopLeft => self.min,
+            Corner::TopRight => Point::new(self.max.x, self.min.y),
+            Corner::BottomLeft => Point::new(self.min.x, self.max.y),
+            Corner::BottomRight => self.max,
+        }
+    }
+
+    /// Returns whether `point` lies inside or on the edge.
+    pub fn contains(&self, point: Point) -> bool {
+        (self.min.x..=self.max.x).contains(&point.x) && (self.min.y..=self.max.y).contains(&point.y)
+    }
+
+    /// Returns whether `other` lies inside, touching edges included.
+    pub fn contains_rect(&self, other: &Rect) -> bool {
+        self.contains(other.min) && self.contains(other.max)
+    }
+
+    /// Returns whether the interiors of the rectangles have a point in common.
+    pub fn overlaps(&self, other: &Rect) -> bool {
+        self.min.x < other.max.x
+            && self.max.x > other.min.x
+            && self.min.y < other.max.y
+            && self.max.y > other.min.y
+    }
+
+    /// Returns the rectangle grown by `margin` on every side.
+    pub fn expanded(&self, margin: f32) -> Self {
+        let margin = Vec2::new(margin, margin);
+        Self::from_corners(self.min + margin * -1.0, self.max + margin)
+    }
+
     /// Returns the point on `side` at the fraction `offset` of its length.
     ///
     /// The offset runs from top to bottom on vertical sides and from left to
@@ -142,6 +203,27 @@ mod tests {
         );
         assert_eq!(expected.size(), Vec2::new(3.0, 4.0));
         assert_eq!(expected.center(), Point::new(2.5, 4.0));
+    }
+
+    #[test]
+    fn containment_includes_the_edge() {
+        let rect = Rect::from_min_size(Point::new(10.0, 20.0), Vec2::new(40.0, 80.0));
+        for corner in Corner::ALL {
+            assert!(rect.contains(rect.corner(corner)), "{corner:?}");
+        }
+        assert!(rect.contains_rect(&rect));
+        assert!(!rect.contains_rect(&rect.expanded(1.0)));
+        assert!(!rect.contains(Point::new(f32::NAN, 50.0)));
+    }
+
+    #[test]
+    fn touching_rectangles_do_not_overlap() {
+        let rect = Rect::from_min_size(Point::new(10.0, 20.0), Vec2::new(40.0, 80.0));
+        let beside = |x| Rect::from_min_size(Point::new(x, 30.0), Vec2::new(5.0, 0.0));
+        assert!(!rect.overlaps(&beside(50.0)));
+        assert!(!rect.overlaps(&beside(5.0)));
+        assert!(rect.overlaps(&beside(49.0)));
+        assert!(rect.overlaps(&beside(6.0)));
     }
 
     #[test]

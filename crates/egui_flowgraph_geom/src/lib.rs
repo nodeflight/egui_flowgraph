@@ -15,6 +15,10 @@
 //! - A [`Wire`] connects an output to an input. Each [`Endpoint`] names both
 //!   block and port. The [`Route`] is automatic or holds the corner points
 //!   that the user placed.
+//! - A [`Router`] places the corners of automatic wires. [`SimpleRouter`] is the
+//!   built-in implementation, and an application can replace it. Routing only
+//!   reads blocks and never moves them.
+//! - A [`Path`] is the resolved geometry of a wire.
 //! - [`Diagram::can_connect`] decides which ports connect.
 //!
 //! Coordinates are `f32` in units of the application, with `y` growing
@@ -105,13 +109,19 @@
 
 mod model;
 mod orientation;
+mod path;
+mod router;
 mod scene;
 mod shape;
+#[cfg(test)]
+mod testing;
 
 pub use model::{
     Bends, Block, BlockOf, Diagram, Direction, Endpoint, EndpointOf, Port, PortRefOf, Route, Wire,
     WireOf,
 };
 pub use orientation::{Orientation, Side};
+pub use path::Path;
+pub use router::{DEFAULT_STUB, RouteRequest, Router, SimpleRouter};
 pub use scene::{Anchor, Connection, EndpointError, PortRef, Scene};
-pub use shape::{Point, Rect, Vec2};
+pub use shape::{Corner, Point, Rect, Vec2};
