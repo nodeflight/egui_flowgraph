@@ -1,0 +1,1609 @@
+//! Router that searches a grid of lines around blocks and wires.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use crate::path::{direction, is_horizontal, midpoint, positive_stub, push_simplified};
+use crate::router::{enters, fitting_stub};
+use crate::{
+    Anchor, DEFAULT_STUB, Path, Point, Rect, RouteRequest, Router, Side, SimpleRouter, Vec2,
+};
+
+/// Router that finds its way between blocks and keeps wires of different outputs
+/// apart.
+///
+/// The router searches for the wire with the lowest cost. In descending weight,
+/// the cost counts:
+///
+/// 1. blocks that the wire passes through,
+/// 2. sections on top of a wire from another output, or closer to it than
+///    [`spacing`](MazeRouter::spacing),
+/// 3. sections closer to a block than half a [`stub`](MazeRouter::stub),
+/// 4. crossings and bends,
+/// 5. length.
+///
+/// The wire passes through a block only if no free way exists. The other terms are
+/// weighed against each other: a wire takes a long detour rather than lying on top
+/// of another one, and a short detour rather than crossing one.
+///
+/// A wire from an output that already has wires branches off where the
+/// additional line is cheapest, so wires from the same output share a trunk.
+///
+/// Wires are routed one after another and never revise an earlier one. Each keeps
+/// clear of the space in front of the [`pending`](RouteRequest::pending) ports. The
+/// result is therefore good and not optimal.
+///
+/// During a drag, a wire keeps the shape of its
+/// [previous path](RouteRequest::previous) until another one is clearly cheaper.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MazeRouter {
+    /// Preferred length of the straight piece at each port, and preferred distance
+    /// from blocks. Both shrink where the space is narrow. A value that is not
+    /// positive and finite counts as `1.0`.
+    pub stub: f32,
+    /// Distance between parallel wires from different outputs. A value that is not
+    /// positive and finite counts as `1.0`.
+    pub spacing: f32,
+}
+
+impl MazeRouter {
+    /// Creates a router. The spacing is half of `stub`.
+    pub const fn new(stub: f32) -> Self {
+        Self {
+            stub,
+            spacing: stub * 0.5,
+        }
+    }
+
+    /// Returns the points of the best wire during a drag.
+    fn follow(&self, request: &RouteRequest<'_>, previous: &Path) -> Option<Vec<Point>> {
+        // The section between two corners moves along with the ports. The search
+        // without the previous path finds its place, which the wire also has after
+        // the drag.
+        if previous.corners().len() <= 2 {
+            let unbiased = RouteRequest {
+                previous: None,
+                ..*request
+            };
+            let near = Search::new(&unbiased, self)?.near();
+            if let Some((points, true)) = near
+                && follows(&points, previous, positive_stub(self.stub))
+            {
+                return Some(points);
+            }
+        }
+        let previous = stretched(previous, request, positive_stub(self.stub));
+        let biased = RouteRequest {
+            previous: previous.as_ref(),
+            ..*request
+        };
+        Search::new(&biased, self)?.run()
+    }
+}
+
+impl Default for MazeRouter {
+    fn default() -> Self {
+        Self::new(DEFAULT_STUB)
+    }
+}
+
+impl Router for MazeRouter {
+    fn route(&self, request: &RouteRequest<'_>) -> Vec<Point> {
+        let points = match request.previous {
+            None => Search::new(request, self).and_then(|search| search.run()),
+            Some(previous) => self.follow(request, previous),
+        };
+        points.map_or_else(|| SimpleRouter { stub: self.stub }.route(request), corners)
+    }
+
+    fn stub(&self) -> f32 {
+        self.stub
+    }
+
+    fn cache_key(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        std::any::type_name::<Self>().hash(&mut hasher);
+        self.spacing.to_bits().hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+/// Cost of a wire. Integers add up to the same sum in every order, so the result
+/// does not depend on the order of blocks and wires.
+type Cost = u32;
+
+/// Cost of a length of one stub.
+const STUB: Cost = 256;
+
+/// Additional cost of a line far from the middle between the ports, as a fraction
+/// of the length. Decides between shapes of equal length.
+const OFF_MIDDLE: f32 = 1.0 / 16.0;
+
+const BEND: Cost = STUB * 5 / 2;
+
+/// Additional cost of a bend at half a stub from a port, before the preferred
+/// distance.
+const EARLY_BEND: Cost = STUB * 3 / 4;
+
+const CROSSING: Cost = STUB * 4;
+
+/// Additional costs relative to the length.
+const IN_BLOCK: f32 = 1000.0;
+const ON_WIRE: f32 = 60.0;
+const NEAR_WIRE: f32 = 10.0;
+/// Closer to a block than half a stub.
+const NEAR_BLOCK: f32 = 6.0;
+/// Closer to a block than a stub.
+const BESIDE_BLOCK: f32 = 0.3;
+
+/// Additional costs of leaving the path from the previous frame of a drag. They
+/// keep the wire from jumping between shapes of similar cost.
+const OFF_PREVIOUS: f32 = 0.5;
+const NEW_BEND: Cost = STUB * 2;
+
+/// Fraction of the cost that a wire pays for the trunk that it shares.
+const SHARED: Cost = 4;
+
+/// Edge that no wire takes.
+const CLOSED: Cost = Cost::MAX;
+
+/// Largest number of lines per axis that come from the surroundings of a wire.
+const MAX_LINES: f32 = 64.0;
+
+/// Region that a search covers, and the lines that it uses.
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    /// Surroundings of the ports, with lines at the preferred distances.
+    Near,
+    /// Surroundings of the ports, with a line through every gap between blocks.
+    Gaps,
+    /// The whole diagram, with a line through every gap between blocks.
+    All,
+}
+
+/// Free ways between the ends of a wire within a region.
+enum Connection {
+    /// A way exists.
+    Free,
+    /// Blocks enclose one of the ends.
+    Enclosed,
+    /// A way can only exist outside the region.
+    Beyond,
+}
+
+struct Search<'a> {
+    request: &'a RouteRequest<'a>,
+    /// Preferred distance from ports and blocks.
+    stub: f32,
+    spacing: f32,
+    /// Cost of a length of `1.0`.
+    scale: f32,
+    source: Exit,
+    target: Exit,
+}
+
+/// Straight piece at a port.
+#[derive(Clone, Copy)]
+struct Exit {
+    port: Anchor,
+    /// Nearest point at which the wire can turn.
+    end: Point,
+    /// Preferred distance of the first turn from the port.
+    length: f32,
+}
+
+impl Exit {
+    fn new(port: Anchor, length: f32, obstacles: &[Rect]) -> Self {
+        // A block in front of the port leaves less room.
+        let normal = port.normal();
+        let ahead = Rect::from_corners(port.position, port.position + normal * length * 2.0);
+        // A block that touches or covers the port leaves no room at all, so a
+        // shorter piece does not help.
+        let blocking = obstacles
+            .iter()
+            .filter(|rect| rect.overlaps(&ahead) && !rect.contains(port.position));
+        let distances = blocking.map(|rect| {
+            let side = rect.point_on_side(port.side.opposite(), 0.5);
+            let offset = side - port.position;
+            offset.x * normal.x + offset.y * normal.y
+        });
+        let length = distances.fold(length, |length, distance| length.min(distance * 0.5));
+        Self {
+            port,
+            end: port.position + normal * (length * 0.5),
+            length,
+        }
+    }
+
+    /// Returns the preferred point for the first turn.
+    fn turn(&self) -> Point {
+        self.port.position + self.port.normal() * self.length
+    }
+}
+
+impl<'a> Search<'a> {
+    /// Returns `None` if the coordinates are too large for the stub.
+    fn new(request: &'a RouteRequest<'a>, router: &MazeRouter) -> Option<Self> {
+        let stub = positive_stub(router.stub);
+        let length = fitting_stub(request.source, request.target, stub);
+        let search = Self {
+            request,
+            stub,
+            scale: STUB as f32 / stub,
+            spacing: positive_stub(router.spacing),
+            source: Exit::new(request.source, length, request.obstacles),
+            target: Exit::new(request.target, length, request.obstacles),
+        };
+        [search.source, search.target]
+            .iter()
+            .all(|exit| exit.end.is_finite() && exit.end != exit.port.position)
+            .then_some(search)
+    }
+
+    /// Returns the points of the best wire; `None` if no search finds one.
+    fn run(&self) -> Option<Vec<Point>> {
+        let near = self.near();
+        let is_covered = |exit: &Exit| {
+            let end = Rect::from_corners(exit.end, exit.end);
+            let mut obstacles = self.request.obstacles.iter();
+            obstacles.any(|rect| rect.overlaps(&end))
+        };
+        let near = match near {
+            Some((points, true)) => return Some(points),
+            near => near.map(|(points, _)| points),
+        };
+        if [self.source, self.target].iter().any(is_covered) {
+            return near;
+        }
+        for scope in [Scope::Gaps, Scope::All] {
+            let grid = Grid::new(self, scope)?;
+            match grid.connection(self)? {
+                Connection::Free => return grid.search(self).or(near),
+                Connection::Enclosed => break,
+                Connection::Beyond => {}
+            }
+        }
+        near
+    }
+
+    /// Returns the points of the best wire in the surroundings of the ports, and
+    /// whether it is clear of blocks.
+    fn near(&self) -> Option<(Vec<Point>, bool)> {
+        let points = Grid::new(self, Scope::Near)?.search(self)?;
+        let is_free = !self.enters_block(&points);
+        Some((points, is_free))
+    }
+
+    fn enters_block(&self, points: &[Point]) -> bool {
+        let mut segments = points.windows(2);
+        segments.any(|pair| {
+            let mut obstacles = self.request.obstacles.iter();
+            obstacles.any(|rect| enters(pair[0], pair[1], rect))
+        })
+    }
+
+    /// Returns the rectangle that the search covers.
+    fn region(&self, scope: Scope) -> Rect {
+        let ends = Rect::from_corners(self.source.turn(), self.target.turn());
+        let own = self.request.obstacles.iter().filter(|rect| {
+            rect.contains(self.source.port.position) || rect.contains(self.target.port.position)
+        });
+        let ends = own.fold(ends, |region, rect| region.union(rect));
+        let ends = self
+            .previous_corners()
+            .iter()
+            .fold(ends, |region, &corner| {
+                region.union(&Rect::from_corners(corner, corner))
+            });
+        match scope {
+            Scope::Near | Scope::Gaps => ends.expanded(self.stub * 1.5),
+            Scope::All => {
+                let blocks = self.request.obstacles.iter();
+                blocks
+                    .fold(ends, |region, rect| region.union(rect))
+                    .expanded(self.stub * 2.0)
+            }
+        }
+    }
+
+    /// Returns the preferred distance from a block. A port with little room in
+    /// front of it reduces the distance from its own block.
+    fn distance(&self, rect: &Rect) -> f32 {
+        let exits = [self.source, self.target].into_iter();
+        exits
+            .filter(|exit| rect.contains(exit.port.position))
+            .fold(self.stub, |distance, exit| distance.min(exit.length))
+    }
+
+    /// Returns the corners from the previous frame of a drag.
+    fn previous_corners(&self) -> &'a [Point] {
+        self.request.previous.map_or(&[], Path::corners)
+    }
+
+    /// Returns the wires that start at the same output.
+    fn siblings(&self) -> impl Iterator<Item = &'a Path> {
+        let source = self.request.source;
+        let wires = self.request.wires.iter();
+        wires.filter(move |path| path.source() == source)
+    }
+
+    /// Returns the cost of a length.
+    fn cost(&self, length: f32) -> Cost {
+        // The conversion rounds down and limits values out of range.
+        (length * self.scale + 0.5) as Cost
+    }
+}
+
+/// Returns whether a wire has the shape of its previous path, with corners that
+/// moved no further than the ports.
+fn follows(points: &[Point], previous: &Path, stub: f32) -> bool {
+    let old = previous.points();
+    let turns = |points: &[Point]| -> Vec<Option<Side>> {
+        let segments = points.windows(2);
+        segments.map(|pair| direction(pair[0], pair[1])).collect()
+    };
+    let distance = |i: usize| {
+        let step = points[i] - old[i];
+        step.x.abs().max(step.y.abs())
+    };
+    if turns(points) != turns(old) {
+        return false;
+    }
+    let last = points.len() - 1;
+    // The additional length tolerates rounding.
+    let limit = distance(0).max(distance(last)) + stub * 0.01;
+    (1..last).all(|i| distance(i) <= limit)
+}
+
+/// Connects the corners of a path to ports that moved. A section beside a port, up
+/// to `stub` away, keeps its distance from it.
+fn stretched(path: &Path, request: &RouteRequest<'_>, stub: f32) -> Option<Path> {
+    let (source, target) = (request.source, request.target);
+    let mut corners = path.corners().to_vec();
+    let last = corners.len().saturating_sub(1);
+    // With two corners, both ends share the section between them.
+    if last > 1 {
+        for (old, new, near, far) in [
+            (path.source(), source, 0, 1),
+            (path.target(), target, last, last - 1),
+        ] {
+            let distance = corners[near] - old.position;
+            // The factor tolerates rounding.
+            if distance.x.abs() + distance.y.abs() <= stub * 1.01 {
+                let step = new.position - old.position;
+                let step = if is_horizontal(old.side) {
+                    Vec2::new(step.x, 0.0)
+                } else {
+                    Vec2::new(0.0, step.y)
+                };
+                corners[near] = corners[near] + step;
+                corners[far] = corners[far] + step;
+            }
+        }
+    }
+    Path::through(source, target, &corners, stub)
+}
+
+/// Takes the ends off a line.
+fn corners(mut points: Vec<Point>) -> Vec<Point> {
+    points.pop();
+    if !points.is_empty() {
+        points.remove(0);
+    }
+    points
+}
+
+/// Coordinates of the lines on one axis, ascending.
+struct Lines(Vec<f32>);
+
+/// Importance of a line. Lines close to a more important one are left out.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    /// Never left out.
+    Fixed,
+    Turn,
+    Block,
+    Wire,
+}
+
+/// Returns a number with the same order as the finite value, which sorts faster.
+fn ordered(value: f32) -> u32 {
+    // Both zeros are the same line.
+    let bits = (value + 0.0).to_bits();
+    if bits >> 31 == 0 {
+        bits | 1 << 31
+    } else {
+        !bits
+    }
+}
+
+impl Lines {
+    fn new(mut candidates: Vec<(f32, Rank)>, distance: f32) -> Self {
+        candidates.sort_unstable_by_key(|&(at, rank)| (u64::from(ordered(at)) << 2) | rank as u64);
+        let mut kept: Vec<(f32, Rank)> = Vec::with_capacity(candidates.len());
+        for (at, rank) in candidates {
+            let mut is_kept = true;
+            while let Some(&(last, last_rank)) = kept.last() {
+                let is_close = at - last < distance;
+                if at == last || (is_close && last_rank <= rank && rank != Rank::Fixed) {
+                    is_kept = false;
+                    break;
+                }
+                if !is_close || last_rank == Rank::Fixed {
+                    break;
+                }
+                kept.pop();
+            }
+            if is_kept {
+                kept.push((at, rank));
+            }
+        }
+        Self(kept.into_iter().map(|(at, _)| at).collect())
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Returns the index of a line; `None` if there is none at `at`.
+    fn find(&self, at: f32) -> Option<usize> {
+        let index = self.0.partition_point(|&line| line < at);
+        (self.0.get(index) == Some(&at)).then_some(index)
+    }
+
+    /// Returns the range of the lines strictly between two coordinates.
+    fn between(&self, from: f32, to: f32) -> std::ops::Range<usize> {
+        let start = self.0.partition_point(|&line| line <= from);
+        start..self.0.partition_point(|&line| line < to).max(start)
+    }
+
+    /// Returns the range of the lines from one coordinate to another.
+    fn within(&self, from: f32, to: f32) -> std::ops::Range<usize> {
+        let start = self.0.partition_point(|&line| line < from);
+        start..self.0.partition_point(|&line| line <= to).max(start)
+    }
+
+    /// Calls `add` for every gap between two lines that overlaps a range, with
+    /// the length of the overlap.
+    fn for_gaps(&self, from: f32, to: f32, mut add: impl FnMut(usize, f32)) {
+        let first = self.0.partition_point(|&line| line <= from).max(1) - 1;
+        for i in first..self.len().saturating_sub(1) {
+            let (start, end) = (self.0[i], self.0[i + 1]);
+            if start >= to {
+                break;
+            }
+            let overlap = end.min(to) - start.max(from);
+            if overlap > 0.0 {
+                add(i, overlap);
+            }
+        }
+    }
+}
+
+/// Nodes at the crossings of the lines. A state is a node together with the axis
+/// on which the wire arrives: `2 * node` for horizontal and `2 * node + 1` for
+/// vertical.
+struct Grid {
+    xs: Lines,
+    ys: Lines,
+    /// Cost of the edge to the next node to the right, by node.
+    right: Vec<Cost>,
+    /// Cost of the edge to the next node below, by node.
+    down: Vec<Cost>,
+}
+
+impl Grid {
+    fn new(search: &Search<'_>, scope: Scope) -> Option<Self> {
+        let surroundings = Surroundings::new(search, scope);
+        let (xs, ys) = surroundings.lines(search, scope);
+        let nodes = xs.len() * ys.len();
+        let mut grid = Self {
+            right: vec![0; nodes],
+            down: vec![0; nodes],
+            xs,
+            ys,
+        };
+        grid.add_lengths(search);
+        for rect in &surroundings.blocks {
+            grid.add_block(search, scope, rect);
+        }
+        for segment in &surroundings.segments {
+            grid.add_segment(search, segment);
+        }
+        if let Some(previous) = search.request.previous {
+            grid.prefer(search, previous);
+        }
+        for exit in [search.source, search.target] {
+            grid.close_exit(exit)?;
+        }
+        Some(grid)
+    }
+
+    const fn node(&self, x: usize, y: usize) -> usize {
+        y * self.xs.0.len() + x
+    }
+
+    fn node_at(&self, point: Point) -> Option<usize> {
+        Some(self.node(self.xs.find(point.x)?, self.ys.find(point.y)?))
+    }
+
+    fn point(&self, node: usize) -> Point {
+        let width = self.xs.len();
+        Point::new(self.xs.0[node % width], self.ys.0[node / width])
+    }
+
+    fn add_lengths(&mut self, search: &Search<'_>) {
+        let middle = midpoint(search.source.end, search.target.end);
+        let weights = |lines: &Lines, middle: f32| -> Vec<f32> {
+            let extent = lines.0[lines.len() - 1] - lines.0[0];
+            let weight = |at: &f32| 1.0 + OFF_MIDDLE * (at - middle).abs() / extent;
+            lines.0.iter().map(weight).collect()
+        };
+        let (wx, wy) = (weights(&self.xs, middle.x), weights(&self.ys, middle.y));
+        let lengths = |lines: &Lines| -> Vec<f32> {
+            lines.0.windows(2).map(|pair| pair[1] - pair[0]).collect()
+        };
+        let (dx, dy) = (lengths(&self.xs), lengths(&self.ys));
+        for (y, wy) in wy.iter().enumerate() {
+            for (x, wx) in wx.iter().enumerate() {
+                let node = self.node(x, y);
+                self.right[node] = dx
+                    .get(x)
+                    .map_or(CLOSED, |length| search.cost(length * wy).max(1));
+                self.down[node] = dy
+                    .get(y)
+                    .map_or(CLOSED, |length| search.cost(length * wx).max(1));
+            }
+        }
+    }
+
+    fn add_block(&mut self, search: &Search<'_>, scope: Scope, rect: &Rect) {
+        let width = self.xs.len();
+        let zones = Zones::new(search, scope, rect);
+        zones.add(
+            &self.xs,
+            &self.ys,
+            |point| point,
+            |x, y, cost| {
+                add(&mut self.right[y * width + x], cost);
+            },
+        );
+        let swap = |point: Point| Point::new(point.y, point.x);
+        zones.add(&self.ys, &self.xs, swap, |y, x, cost| {
+            add(&mut self.down[y * width + x], cost);
+        });
+    }
+
+    /// Adds the cost of crossing a segment of another wire and of running beside
+    /// it.
+    fn add_segment(&mut self, search: &Search<'_>, segment: &Segment) {
+        let width = self.xs.len();
+        let spacing = search.spacing;
+        let (min, max) = (segment.rect.min(), segment.rect.max());
+        let horizontal = min.y == max.y;
+        // Solved for a horizontal segment. For a vertical one, the axes are
+        // swapped: `along` is the axis of the segment.
+        let (along, across, at, from, to) = if horizontal {
+            (&self.xs, &self.ys, min.y, min.x, max.x)
+        } else {
+            (&self.ys, &self.xs, min.x, min.y, max.y)
+        };
+        let (step_along, step_across) = if horizontal { (1, width) } else { (width, 1) };
+        let index = |along: usize, across: usize| along * step_along + across * step_across;
+        let (parallel, crossing) = if horizontal {
+            (&mut self.right, &mut self.down)
+        } else {
+            (&mut self.down, &mut self.right)
+        };
+
+        // Rounding does not make lines at the exact spacing too close.
+        let close = spacing * 0.98;
+        let lines = across.between(at - close, at + close);
+        if !lines.is_empty() {
+            // Wires that follow each other on one line look like one wire. A
+            // branch may go on where the trunk turns.
+            let beyond = if segment.is_sibling { 0.0 } else { close };
+            along.for_gaps(from - beyond, to + beyond, |i, overlap| {
+                let costs = [ON_WIRE, NEAR_WIRE].map(|cost| search.cost(overlap * cost).max(1));
+                for j in lines.clone() {
+                    let is_beside = (across.0[j] - at).abs() >= spacing * 0.25;
+                    add(&mut parallel[index(i, j)], costs[usize::from(is_beside)]);
+                }
+            });
+        }
+
+        // A trunk is left without a crossing. A wire that meets it again would
+        // rather have branched off there.
+        if segment.is_sibling {
+            return;
+        }
+        // On a line, the crossing is at a node, and each of its two edges has
+        // half of the cost.
+        let before = across.0.partition_point(|&line| line < at);
+        let on_line = across.0.get(before) == Some(&at);
+        for i in along.within(from, to) {
+            if on_line {
+                add(&mut crossing[index(i, before)], CROSSING / 2);
+            }
+            if before > 0 {
+                let cost = if on_line { CROSSING / 2 } else { CROSSING };
+                add(&mut crossing[index(i, before - 1)], cost);
+            }
+        }
+    }
+
+    /// Adds a cost to every edge that is not on `path`.
+    fn prefer(&mut self, search: &Search<'_>, path: &Path) {
+        let width = self.xs.len();
+        let (mut right, mut down) = (vec![false; self.right.len()], vec![false; self.down.len()]);
+        for (a, b) in path.segments() {
+            let segment = Rect::from_corners(a, b);
+            let (min, max) = (segment.min(), segment.max());
+            let (xs, ys) = (self.xs.within(min.x, max.x), self.ys.within(min.y, max.y));
+            for y in ys.clone() {
+                for x in xs.start..xs.end.saturating_sub(1) {
+                    right[y * width + x] = true;
+                }
+            }
+            for x in xs {
+                for y in ys.start..ys.end.saturating_sub(1) {
+                    down[y * width + x] = true;
+                }
+            }
+        }
+        let gaps = |lines: &Lines| -> Vec<Cost> {
+            let pairs = lines.0.windows(2);
+            let gaps = pairs.map(|pair| search.cost((pair[1] - pair[0]) * OFF_PREVIOUS));
+            // The last edge is closed.
+            gaps.chain([0]).collect()
+        };
+        let (dx, dy) = (gaps(&self.xs), gaps(&self.ys));
+        for node in 0..right.len() {
+            if !right[node] {
+                add(&mut self.right[node], dx[node % width]);
+            }
+            if !down[node] {
+                add(&mut self.down[node], dy[node / width]);
+            }
+        }
+    }
+
+    /// Closes the edge from the end of a stub back to the port. `None` if the grid
+    /// lacks the end.
+    fn close_exit(&mut self, exit: Exit) -> Option<()> {
+        let node = self.node_at(exit.end)?;
+        let width = self.xs.len();
+        let column = node % width;
+        match exit.port.side {
+            Side::Left => self.right[node] = CLOSED,
+            Side::Right if column > 0 => self.right[node - 1] = CLOSED,
+            Side::Top => self.down[node] = CLOSED,
+            Side::Bottom if node >= width => self.down[node - width] = CLOSED,
+            Side::Right | Side::Bottom => {}
+        }
+        Some(())
+    }
+
+    /// Returns whether a way leads from one end to the other. `None` if the grid
+    /// lacks an end.
+    fn connection(&self, search: &Search<'_>) -> Option<Connection> {
+        let ends = (
+            self.node_at(search.source.end)?,
+            self.node_at(search.target.end)?,
+        );
+        let (width, height) = (self.xs.len(), self.ys.len());
+        // Returns whether `from` is connected to `to`, and to the border.
+        let flood = |from: usize, to: usize| {
+            let mut is_seen = vec![false; self.right.len()];
+            is_seen[from] = true;
+            let mut stack = vec![from];
+            let mut reaches_border = false;
+            while let Some(node) = stack.pop() {
+                if node == to {
+                    return (true, reaches_border);
+                }
+                let (x, y) = (node % width, node / width);
+                reaches_border |= x == 0 || y == 0 || x == width - 1 || y == height - 1;
+                let left = (x > 0 && self.right[node - 1] != CLOSED).then(|| node - 1);
+                let up = (y > 0 && self.down[node - width] != CLOSED).then(|| node - width);
+                let right = (self.right[node] != CLOSED).then_some(node + 1);
+                let down = (self.down[node] != CLOSED).then_some(node + width);
+                for next in [left, up, right, down].into_iter().flatten() {
+                    if !is_seen[next] {
+                        is_seen[next] = true;
+                        stack.push(next);
+                    }
+                }
+            }
+            (false, reaches_border)
+        };
+        Some(match flood(ends.1, ends.0) {
+            (true, _) => Connection::Free,
+            (false, true) if flood(ends.0, ends.1).1 => Connection::Beyond,
+            _ => Connection::Enclosed,
+        })
+    }
+
+    /// Returns the complete points of the cheapest wire.
+    fn search(&self, search: &Search<'_>) -> Option<Vec<Point>> {
+        let width = self.xs.len();
+        let (start, goal) = (
+            self.node_at(search.source.end)?,
+            self.node_at(search.target.end)?,
+        );
+        let goal_axis = usize::from(!is_horizontal(search.target.port.side));
+        let start_axis = usize::from(!is_horizontal(search.source.port.side));
+        let goal_state = 2 * goal + goal_axis;
+        let states = 2 * self.right.len();
+        // Lower limits of the cost from each state to the goal.
+        let mut estimates: Vec<Cost> = Vec::with_capacity(states);
+        let distances = |lines: &Lines, goal: f32| -> Vec<Cost> {
+            let lines = lines.0.iter();
+            let distance = |line: &f32| search.cost((line - goal).abs());
+            // Every edge rounds its length.
+            lines.map(distance).map(|d| d - d / 64).collect()
+        };
+        let (dx, dy) = (
+            distances(&self.xs, search.target.end.x),
+            distances(&self.ys, search.target.end.y),
+        );
+        for (y, dy) in dy.iter().enumerate() {
+            for (x, dx) in dx.iter().enumerate() {
+                let is_ahead = if goal_axis == 0 {
+                    y == goal / width
+                } else {
+                    x == goal % width
+                };
+                let length = dx.saturating_add(*dy);
+                let straight = length.saturating_add(if is_ahead { 0 } else { 2 * BEND });
+                let turned = length.saturating_add(BEND);
+                if goal_axis == 0 {
+                    estimates.extend([straight, turned]);
+                } else {
+                    estimates.extend([turned, straight]);
+                }
+            }
+        }
+
+        let previous = search.previous_corners().iter();
+        let old_bends: Vec<usize> = previous.filter_map(|&p| self.node_at(p)).collect();
+        let is_new = |node| search.request.previous.is_some() && !old_bends.contains(&node);
+
+        let mut costs = vec![CLOSED; states];
+        // State from which the wire arrives, or `states` plus the index of a
+        // section of a trunk.
+        let mut parents = vec![0_u32; states];
+        let mut queue = Queue::new(estimates[2 * start + start_axis]);
+        let mut trunks: Vec<&[Point]> = vec![&[]];
+
+        let mut open =
+            |costs: &mut Vec<Cost>, queue: &mut Queue, state: usize, cost: Cost, parent: usize| {
+                if cost < costs[state] {
+                    costs[state] = cost;
+                    parents[state] = parent as u32;
+                    queue.push(state, cost.saturating_add(estimates[state]));
+                }
+            };
+
+        open(&mut costs, &mut queue, 2 * start + start_axis, 0, states);
+        for path in search.siblings() {
+            self.branches(search, path, |state, cost, trunk| {
+                open(&mut costs, &mut queue, state, cost, states + trunks.len());
+                if costs[state] == cost {
+                    trunks.push(trunk);
+                }
+            });
+        }
+
+        while let Some((state, total)) = queue.pop() {
+            let cost = costs[state];
+            if total > cost.saturating_add(estimates[state]) {
+                continue;
+            }
+            if state == goal_state {
+                // Entries of the same bucket can still improve the wire.
+                queue.finish_bucket();
+                continue;
+            }
+            let (node, axis) = (state / 2, state % 2);
+            let early = if node == start || node == goal {
+                EARLY_BEND
+            } else {
+                0
+            };
+            let new = if is_new(node) { NEW_BEND } else { 0 };
+            open(
+                &mut costs,
+                &mut queue,
+                state ^ 1,
+                cost.saturating_add(BEND + early + new),
+                state,
+            );
+            let (edges, step) = if axis == 0 {
+                (&self.right, 1)
+            } else {
+                (&self.down, width)
+            };
+            // The last edge of each row and column is closed.
+            if edges[node] != CLOSED {
+                let next = 2 * (node + step) + axis;
+                open(
+                    &mut costs,
+                    &mut queue,
+                    next,
+                    cost.saturating_add(edges[node]),
+                    state,
+                );
+            }
+            if node >= step && edges[node - step] != CLOSED {
+                let next = 2 * (node - step) + axis;
+                open(
+                    &mut costs,
+                    &mut queue,
+                    next,
+                    cost.saturating_add(edges[node - step]),
+                    state,
+                );
+            }
+        }
+        if costs[goal_state] == CLOSED {
+            return None;
+        }
+
+        let mut nodes = vec![];
+        let mut state = goal_state;
+        while state < states {
+            nodes.push(state / 2);
+            state = parents[state] as usize;
+        }
+        let mut points = vec![search.source.port.position];
+        for &point in trunks[state - states] {
+            push_simplified(&mut points, point);
+        }
+        for &node in nodes.iter().rev() {
+            push_simplified(&mut points, self.point(node));
+        }
+        push_simplified(&mut points, search.target.port.position);
+        Some(points)
+    }
+
+    /// Calls `add` with every state in which a new wire can leave `path`, the
+    /// cost up to there, and the points of the path before it.
+    fn branches<'p>(
+        &self,
+        search: &Search<'_>,
+        path: &'p Path,
+        mut add: impl FnMut(usize, Cost, &'p [Point]),
+    ) {
+        let cost = |a: Point, b: Point| search.cost((b.x - a.x).abs() + (b.y - a.y).abs());
+        let points = path.points();
+        let exit = cost(search.source.port.position, search.source.end);
+        // The last piece belongs to the other input.
+        let end = path.segments().map(|(a, b)| cost(a, b)).sum::<Cost>();
+        let end = end.saturating_sub(exit);
+        let mut before: Cost = 0;
+        for (i, (a, b)) in path.segments().enumerate() {
+            let segment = Rect::from_corners(a, b);
+            let (min, max) = (segment.min(), segment.max());
+            let axis = usize::from(min.x == max.x);
+            let bends = i as Cost * BEND / 2;
+            for y in self.ys.within(min.y, max.y) {
+                for x in self.xs.within(min.x, max.x) {
+                    let node = self.node(x, y);
+                    let length = before + cost(a, self.point(node));
+                    if length >= exit && length <= end {
+                        let cost = length / SHARED + bends;
+                        add(2 * node + axis, cost, &points[..=i]);
+                    }
+                }
+            }
+            before = before.saturating_add(cost(a, b));
+        }
+    }
+}
+
+/// Priority queue of states with a list for each range of costs. Takes entries of
+/// the same range in any order, which is faster than a heap. The search corrects
+/// the costs of states that it visits too early.
+struct Queue {
+    /// Index of the first entry of each list.
+    heads: Vec<u32>,
+    entries: Vec<Entry>,
+    /// Lowest cost of the first list.
+    base: Cost,
+    /// List with the lowest cost.
+    current: usize,
+    /// The search ends after the current list.
+    is_last: bool,
+}
+
+struct Entry {
+    state: u32,
+    total: Cost,
+    /// Index of the next entry in the list.
+    next: u32,
+}
+
+impl Queue {
+    /// Costs in one list.
+    const WIDTH: Cost = STUB / 4;
+    const LISTS: usize = 256;
+    /// Marks the end of a list.
+    const END: u32 = u32::MAX;
+
+    /// `lowest` is the lowest cost of an entry.
+    fn new(lowest: Cost) -> Self {
+        Self {
+            heads: vec![Self::END; Self::LISTS],
+            entries: Vec::with_capacity(1024),
+            base: lowest,
+            current: 0,
+            is_last: false,
+        }
+    }
+
+    fn push(&mut self, state: usize, total: Cost) {
+        let list = (total.saturating_sub(self.base) / Self::WIDTH) as usize;
+        // The last list holds everything beyond the range.
+        let list = list.clamp(self.current, Self::LISTS - 1);
+        self.entries.push(Entry {
+            state: state as u32,
+            total,
+            next: self.heads[list],
+        });
+        self.heads[list] = self.entries.len() as u32 - 1;
+    }
+
+    fn pop(&mut self) -> Option<(usize, Cost)> {
+        loop {
+            let head = self.heads[self.current];
+            if head != Self::END {
+                let entry = &self.entries[head as usize];
+                self.heads[self.current] = entry.next;
+                return Some((entry.state as usize, entry.total));
+            }
+            if self.is_last {
+                return None;
+            }
+            self.current += 1;
+            if self.current == Self::LISTS - 1 {
+                self.spread()?;
+            }
+        }
+    }
+
+    /// Spreads the entries of the last list over all lists; `None` if there are
+    /// none.
+    fn spread(&mut self) -> Option<()> {
+        let mut rest = vec![];
+        let mut index = std::mem::replace(&mut self.heads[Self::LISTS - 1], Self::END);
+        while index != Self::END {
+            let entry = &self.entries[index as usize];
+            rest.push((entry.state as usize, entry.total));
+            index = entry.next;
+        }
+        self.entries.clear();
+        self.current = 0;
+        self.base = rest.iter().map(|(_, total)| *total).min()?;
+        for (state, total) in rest {
+            self.push(state, total);
+        }
+        Some(())
+    }
+
+    /// Ends the queue after the entries with costs similar to the current ones.
+    fn finish_bucket(&mut self) {
+        self.is_last = true;
+    }
+}
+
+fn add(cost: &mut Cost, more: Cost) {
+    *cost = match (*cost, more) {
+        (CLOSED, _) | (_, CLOSED) => CLOSED,
+        // An edge does not close by its cost.
+        (cost, more) => cost.saturating_add(more).min(CLOSED - 1),
+    };
+}
+
+/// Rectangles around a block, from the block outwards, each with the additional
+/// cost relative to the length.
+struct Zones<'a> {
+    search: &'a Search<'a>,
+    zones: [(Rect, f32); 3],
+    /// No wire passes through the block.
+    is_closed: bool,
+}
+
+impl<'a> Zones<'a> {
+    fn new(search: &'a Search<'a>, scope: Scope, rect: &Rect) -> Self {
+        let distance = search.distance(rect);
+        Self {
+            search,
+            zones: [
+                (*rect, IN_BLOCK),
+                (rect.expanded(distance * 0.5), NEAR_BLOCK),
+                (rect.expanded(distance), BESIDE_BLOCK),
+            ],
+            is_closed: scope != Scope::Near,
+        }
+    }
+
+    /// Calls `add` with the cost of every edge along the lines `across`, by the
+    /// index of the edge on its line and the index of the line. `axes` puts the
+    /// axis of the edges first.
+    fn add(
+        &self,
+        along: &Lines,
+        across: &Lines,
+        axes: impl Fn(Point) -> Point,
+        mut add: impl FnMut(usize, usize, Cost),
+    ) {
+        let zones = self
+            .zones
+            .map(|(rect, cost)| (axes(rect.min()), axes(rect.max()), cost));
+        let lines = zones.map(|(min, max, _)| across.between(min.y, max.y));
+        let [_, _, (min, max, _)] = zones;
+        along.for_gaps(min.x, max.x, |i, _| {
+            let mut costs = [0; 3];
+            let mut total = 0;
+            for (k, (min, max, cost)) in zones.iter().enumerate().rev() {
+                let overlap = along.0[i + 1].min(max.x) - along.0[i].max(min.x);
+                if overlap > 0.0 {
+                    total = if k == 0 && self.is_closed {
+                        CLOSED
+                    } else {
+                        self.search
+                            .cost(overlap * cost)
+                            .max(1)
+                            .saturating_add(total)
+                    };
+                }
+                costs[k] = total;
+            }
+            let [block, near, beside] = &lines;
+            for (range, cost) in [
+                (beside.start..near.start, costs[2]),
+                (near.start..block.start, costs[1]),
+                (block.clone(), costs[0]),
+                (block.end..near.end, costs[1]),
+                (near.end..beside.end, costs[2]),
+            ] {
+                for j in range {
+                    add(i, j, cost);
+                }
+            }
+        });
+    }
+}
+
+/// Section of another wire.
+struct Segment {
+    /// Rectangle without width or height.
+    rect: Rect,
+    /// The wire comes from the same output.
+    is_sibling: bool,
+}
+
+/// Blocks and wires in the region of a search.
+struct Surroundings {
+    region: Rect,
+    blocks: Vec<Rect>,
+    segments: Vec<Segment>,
+}
+
+impl Surroundings {
+    fn new(search: &Search<'_>, scope: Scope) -> Self {
+        let region = search.region(scope);
+        let blocks = search.request.obstacles.iter();
+        // Also a wire beside the region keeps its distance.
+        let reach = region.expanded(search.spacing);
+        let mut segments = Vec::with_capacity(128);
+        for path in search.request.wires {
+            let is_sibling = path.source() == search.request.source;
+            let rects = path.segments().map(|(a, b)| Rect::from_corners(a, b));
+            let near = rects.filter(|rect| rect.overlaps(&reach));
+            segments.extend(near.map(|rect| Segment { rect, is_sibling }));
+        }
+        // A wire in front of a port would leave no way for the one that gets its
+        // path later.
+        let own = [search.source.port, search.target.port];
+        let others = search.request.pending.iter();
+        let exits = others
+            .filter(|port| !own.contains(port))
+            .map(|port| Segment {
+                rect: Rect::from_corners(
+                    port.position,
+                    port.position + port.normal() * search.stub,
+                ),
+                is_sibling: false,
+            });
+        segments.extend(exits.filter(|exit| exit.rect.overlaps(&reach)));
+        Self {
+            region,
+            blocks: blocks
+                .filter(|rect| rect.overlaps(&region))
+                .copied()
+                .collect(),
+            segments,
+        }
+    }
+
+    /// Collects the vertical and horizontal lines that a wire can follow.
+    fn lines(&self, search: &Search<'_>, scope: Scope) -> (Lines, Lines) {
+        let (min, max) = (self.region.min(), self.region.max());
+        let mut xs = Candidates::new(min.x, max.x);
+        let mut ys = Candidates::new(min.y, max.y);
+        let mut add = |point: Point, rank: Rank| {
+            xs.add(point.x, rank);
+            ys.add(point.y, rank);
+        };
+        let (source, target) = (search.source, search.target);
+        add(source.end, Rank::Fixed);
+        add(target.end, Rank::Fixed);
+        add(source.turn(), Rank::Turn);
+        add(target.turn(), Rank::Turn);
+        add(midpoint(source.end, target.end), Rank::Fixed);
+        add(min, Rank::Block);
+        add(max, Rank::Block);
+        for path in search.siblings() {
+            for &corner in path.corners() {
+                add(corner, Rank::Fixed);
+            }
+        }
+        for &corner in search.previous_corners() {
+            add(corner, Rank::Fixed);
+        }
+
+        for rect in &self.blocks {
+            let (min, max) = (rect.min(), rect.max());
+            let distance = search.distance(rect);
+            for distance in [distance, distance * 0.5] {
+                xs.add(min.x - distance, Rank::Block);
+                xs.add(max.x + distance, Rank::Block);
+                ys.add(min.y - distance, Rank::Block);
+                ys.add(max.y + distance, Rank::Block);
+            }
+        }
+        if scope != Scope::Near {
+            let edges = |axis: fn(Point) -> f32| {
+                let rects = self.blocks.iter().chain([&self.region]);
+                rects
+                    .flat_map(|rect| [axis(rect.min()), axis(rect.max())])
+                    .collect()
+            };
+            xs.add_gaps(edges(|point| point.x));
+            ys.add_gaps(edges(|point| point.y));
+        }
+
+        // A wire has no reason to run beside another one from the same output.
+        for Segment { rect, .. } in self.segments.iter().filter(|s| !s.is_sibling) {
+            let (min, max) = (rect.min(), rect.max());
+            for offset in [-search.spacing, search.spacing] {
+                if min.x == max.x {
+                    xs.add(min.x + offset, Rank::Wire);
+                } else {
+                    ys.add(min.y + offset, Rank::Wire);
+                }
+            }
+        }
+        (xs.lines(search.stub), ys.lines(search.stub))
+    }
+}
+
+/// Lines to choose from on one axis.
+struct Candidates {
+    min: f32,
+    max: f32,
+    lines: Vec<(f32, Rank)>,
+}
+
+impl Candidates {
+    fn new(min: f32, max: f32) -> Self {
+        Self {
+            min,
+            max,
+            lines: Vec::with_capacity(256),
+        }
+    }
+
+    fn add(&mut self, at: f32, rank: Rank) {
+        if at >= self.min && at <= self.max {
+            self.lines.push((at, rank));
+        }
+    }
+
+    /// Adds the middle between any two successive edges of blocks. A free way
+    /// leads through such gaps, so it also exists along their middles.
+    fn add_gaps(&mut self, mut edges: Vec<f32>) {
+        edges.sort_unstable_by(f32::total_cmp);
+        for pair in edges.windows(2) {
+            self.add(pair[0] * 0.5 + pair[1] * 0.5, Rank::Fixed);
+        }
+    }
+
+    fn lines(self, stub: f32) -> Lines {
+        let distance = (stub / 4.0).max((self.max - self.min) / MAX_LINES);
+        Lines::new(self.lines, distance)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::testing::{Rng, TestDiagram, anchor, assert_path, points, rect};
+    use crate::{Orientation, Routes, Scene, Side, Vec2};
+
+    fn route(source: Anchor, target: Anchor, obstacles: &[Rect], wires: &[Path]) -> Path {
+        let request = RouteRequest {
+            source,
+            target,
+            obstacles,
+            wires,
+            pending: &[],
+            previous: None,
+        };
+        let router = MazeRouter::default();
+        let path = request.path(&router).unwrap();
+        assert_path(&path, source, target);
+        // The router itself gives a valid path, without repairs.
+        assert_eq!(path.corners(), router.route(&request));
+        path
+    }
+
+    fn crosses(path: &Path, blocks: &[Rect]) -> bool {
+        let crossed = |r: &Rect| path.segments().any(|(a, b)| enters(a, b, r));
+        blocks.iter().any(crossed)
+    }
+
+    /// Returns the length on which two wires run closer to each other than
+    /// `distance`.
+    fn beside(a: &Path, b: &Path, distance: f32) -> f32 {
+        let mut total = 0.0;
+        for (a, b) in a.segments().flat_map(|a| b.segments().map(move |b| (a, b))) {
+            let (first, second) = (Rect::from_corners(a.0, a.1), Rect::from_corners(b.0, b.1));
+            let common = |a: (f32, f32), b: (f32, f32)| a.1.min(b.1) - a.0.max(b.0);
+            let x = common(
+                (first.min().x, first.max().x),
+                (second.min().x, second.max().x),
+            );
+            let y = common(
+                (first.min().y, first.max().y),
+                (second.min().y, second.max().y),
+            );
+            let (along, apart) = match (a.0.y == a.1.y, b.0.y == b.1.y) {
+                (true, true) => (x, -y),
+                (false, false) => (y, -x),
+                _ => continue,
+            };
+            if along > 0.0 && apart < distance {
+                total += along;
+            }
+        }
+        total
+    }
+
+    fn paths(diagram: &TestDiagram) -> Vec<(u32, Path)> {
+        let scene = Scene::new(diagram);
+        let mut routes = Routes::new();
+        routes.update(&scene, &MazeRouter::default());
+        let mut paths: Vec<_> = routes
+            .iter()
+            .map(|(i, path)| (scene.wires()[i].id, path.clone()))
+            .collect();
+        paths.sort_by_key(|(id, _)| *id);
+        paths
+    }
+
+    #[test]
+    fn simple_wires_have_simple_shapes() {
+        let blocks = [rect(0.0, 0.0, 40.0, 20.0), rect(140.0, 50.0, 40.0, 20.0)];
+        let (out, below) = (
+            anchor(40.0, 10.0, Side::Right),
+            anchor(20.0, 20.0, Side::Bottom),
+        );
+        let level = [blocks[0], rect(140.0, 0.0, 40.0, 20.0)];
+        let straight = route(out, anchor(140.0, 10.0, Side::Left), &level, &[]);
+        assert!(straight.corners().is_empty());
+        let z = route(out, anchor(140.0, 60.0, Side::Left), &blocks, &[]);
+        assert_eq!(z.corners(), points(&[(90.0, 10.0), (90.0, 60.0)]));
+        let l = route(anchor(140.0, 60.0, Side::Left), below, &blocks, &[]);
+        assert_eq!(l.corners(), points(&[(20.0, 60.0)]));
+        let near = route(
+            out,
+            anchor(44.0, 60.0, Side::Left),
+            &[blocks[0], rect(44.0, 50.0, 40.0, 20.0)],
+            &[],
+        );
+        assert_eq!(near.corners(), points(&[(42.0, 10.0), (42.0, 60.0)]));
+    }
+
+    #[test]
+    fn feedback_passes_around_both_blocks() {
+        let blocks = [rect(0.0, 0.0, 40.0, 20.0), rect(100.0, 0.0, 40.0, 40.0)];
+        let (from, to) = (
+            anchor(140.0, 20.0, Side::Right),
+            anchor(0.0, 10.0, Side::Left),
+        );
+        let path = route(from, to, &blocks, &[]);
+        assert_eq!(
+            path.corners(),
+            points(&[(156.0, 20.0), (156.0, -16.0), (-16.0, -16.0), (-16.0, 10.0)])
+        );
+    }
+
+    #[test]
+    fn wires_of_different_outputs_run_beside_each_other() {
+        let blocks = [
+            rect(0.0, 0.0, 40.0, 20.0),
+            rect(0.0, 40.0, 40.0, 20.0),
+            rect(140.0, 100.0, 40.0, 20.0),
+            rect(140.0, 140.0, 40.0, 20.0),
+        ];
+        let ends = |i: usize| {
+            (
+                anchor(40.0, blocks[i].center().y, Side::Right),
+                anchor(140.0, blocks[i + 2].center().y, Side::Left),
+            )
+        };
+        let first = route(ends(0).0, ends(0).1, &blocks, &[]);
+        let second = route(ends(1).0, ends(1).1, &blocks, std::slice::from_ref(&first));
+        assert_eq!(first.corners().len(), 2);
+        assert_eq!(second.corners().len(), 2);
+        let apart = (first.corners()[0].x - second.corners()[0].x).abs();
+        assert!((8.0..=16.0).contains(&apart), "{apart}");
+    }
+
+    #[test]
+    fn wires_of_one_output_share_a_trunk() {
+        let blocks = [
+            rect(0.0, 0.0, 40.0, 20.0),
+            rect(200.0, 50.0, 40.0, 20.0),
+            rect(200.0, 100.0, 40.0, 20.0),
+        ];
+        let out = anchor(40.0, 10.0, Side::Right);
+        let first = route(out, anchor(200.0, 60.0, Side::Left), &blocks, &[]);
+        let second = route(
+            out,
+            anchor(200.0, 110.0, Side::Left),
+            &blocks,
+            std::slice::from_ref(&first),
+        );
+        let x = first.corners()[0].x;
+        assert_eq!(second.corners(), points(&[(x, 10.0), (x, 110.0)]));
+    }
+
+    #[test]
+    fn long_detours_around_walls_are_found() {
+        // Walls around the target leave a gap of 6 on the side away from the
+        // source, outside the surroundings of the ports.
+        let blocks = [
+            rect(0.0, 0.0, 40.0, 20.0),
+            rect(200.0, 0.0, 40.0, 20.0),
+            rect(120.0, -300.0, 10.0, 600.0),
+            rect(120.0, -310.0, 400.0, 10.0),
+            rect(120.0, 300.0, 400.0, 10.0),
+            rect(520.0, -310.0, 10.0, 400.0),
+            rect(520.0, 96.0, 10.0, 214.0),
+        ];
+        let path = route(
+            anchor(40.0, 10.0, Side::Right),
+            anchor(200.0, 10.0, Side::Left),
+            &blocks,
+            &[],
+        );
+        assert!(!crosses(&path, &blocks), "{path:?}");
+    }
+
+    /// Returns whether a way with some distance from all blocks exists. The
+    /// coordinates of blocks are multiples of 10, so points 5 apart reach every
+    /// gap.
+    fn way_exists(source: Anchor, target: Anchor, blocks: &[Rect]) -> bool {
+        let lattice = |anchor: Anchor| {
+            let point = anchor.position + anchor.normal() * 5.0;
+            ((point.x / 5.0) as i32, (point.y / 5.0) as i32)
+        };
+        let is_free = |(x, y): (i32, i32)| {
+            let point = Point::new(x as f32 * 5.0, y as f32 * 5.0);
+            !blocks.iter().any(|block| block.contains(point))
+        };
+        let (start, goal) = (lattice(source), lattice(target));
+        if !is_free(start) || !is_free(goal) {
+            return false;
+        }
+        let mut seen = HashSet::from([start]);
+        let mut stack = vec![start];
+        while let Some((x, y)) = stack.pop() {
+            if (x, y) == goal {
+                return true;
+            }
+            for next in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
+                let inside = (-10..70).contains(&next.0) && (-10..70).contains(&next.1);
+                if inside && is_free(next) && seen.insert(next) {
+                    stack.push(next);
+                }
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn free_ways_are_found() {
+        let mut rng = Rng::new(21);
+        let (mut free, mut enclosed) = (0, 0);
+        for _ in 0..1_000 {
+            let blocks: Vec<Rect> = (0..2 + rng.below(18))
+                .map(|_| Rect::from_min_size(rng.point(24), Vec2::new(40.0, 30.0)))
+                .collect();
+            let mut port = |i: usize| {
+                let side = Side::ALL[rng.below(4)];
+                Anchor {
+                    position: blocks[i].point_on_side(side, 0.5),
+                    side,
+                }
+            };
+            let (source, target) = (port(0), port(1));
+            let path = route(source, target, &blocks, &[]);
+            if way_exists(source, target, &blocks) {
+                free += 1;
+                assert!(!crosses(&path, &blocks), "{blocks:?} {path:?}");
+            } else {
+                enclosed += 1;
+            }
+        }
+        assert!(free > 150 && enclosed > 150, "{free} {enclosed}");
+    }
+
+    /// Diagram with room for wires between the blocks, and one wire per input.
+    fn roomy(rng: &mut Rng) -> TestDiagram {
+        let mut diagram = TestDiagram::default();
+        for i in 0..16_usize {
+            let jitter = rng.point(3);
+            let (x, y) = ((i % 4) as f32 * 200.0, (i / 4) as f32 * 150.0);
+            let id = diagram.block(x + jitter.x, y + jitter.y);
+            diagram.blocks[id as usize].orientation = Orientation::ALL[rng.below(4)];
+        }
+        let mut targets: Vec<(u32, &'static str)> =
+            (0..16).flat_map(|id| [(id, "in"), (id, "trim")]).collect();
+        rng.shuffle(&mut targets);
+        for &(target, port) in &targets[..20] {
+            let id = diagram.wire(rng.below(16) as u32, target);
+            diagram.wires[id as usize].target.port = port;
+        }
+        diagram
+    }
+
+    #[test]
+    fn different_outputs_stay_apart_where_there_is_room() {
+        let mut rng = Rng::new(22);
+        let mut close = 0;
+        for round in 0..150 {
+            let diagram = roomy(&mut rng);
+            let blocks: Vec<Rect> = diagram.blocks.iter().map(|block| block.rect).collect();
+            let paths = paths(&diagram);
+            for (i, (_, a)) in paths.iter().enumerate() {
+                assert!(!crosses(a, &blocks), "{round}: {a:?}");
+                for (_, b) in &paths[..i] {
+                    if a.source() != b.source() {
+                        assert_eq!(beside(a, b, 0.5), 0.0, "{round}: {a:?} {b:?}");
+                        close += usize::from(beside(a, b, 7.5) > 0.0);
+                    }
+                }
+            }
+        }
+        // Wires never revise earlier ones, so a rare wire finds no other way.
+        assert!(close <= 2, "{close}");
+    }
+
+    #[test]
+    fn listing_order_does_not_matter() {
+        let mut rng = Rng::new(23);
+        for _ in 0..60 {
+            let mut diagram = TestDiagram::random(&mut rng, 20, 35);
+            diagram.wires[3].bends = vec![rng.point(60)];
+            let expected = paths(&diagram);
+            for _ in 0..3 {
+                rng.shuffle(&mut diagram.wires);
+                rng.shuffle(&mut diagram.blocks);
+                assert_eq!(paths(&diagram), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn random_diagrams_give_valid_paths() {
+        let mut rng = Rng::new(24);
+        for _ in 0..150 {
+            let diagram = TestDiagram::random(&mut rng, 12, 30);
+            let scene = Scene::new(&diagram);
+            for (id, path) in paths(&diagram) {
+                let wire = scene.wire(&id).unwrap();
+                let source = scene.anchor(&wire.source).unwrap();
+                assert_path(&path, source, scene.anchor(&wire.target).unwrap());
+            }
+        }
+    }
+
+    /// Routes from (40, 10) to (200, `y`) past a block between them.
+    fn past_block(y: f32, previous: Option<&Path>) -> Path {
+        let blocks = [
+            rect(0.0, 0.0, 40.0, 20.0),
+            rect(100.0, -40.0, 40.0, 100.0),
+            rect(200.0, y - 10.0, 40.0, 20.0),
+        ];
+        let request = RouteRequest {
+            source: anchor(40.0, 10.0, Side::Right),
+            target: anchor(200.0, y, Side::Left),
+            obstacles: &blocks,
+            wires: &[],
+            pending: &[],
+            previous,
+        };
+        let path = request.path(&MazeRouter::default()).unwrap();
+        assert_path(&path, request.source, request.target);
+        assert!(!crosses(&path, &blocks), "{path:?}");
+        path
+    }
+
+    #[test]
+    fn a_drag_does_not_jump_between_similar_ways() {
+        let is_below = |path: &Path| path.corners().iter().any(|corner| corner.y > 60.0);
+        // The ways above and below the block are equally long for a target at 10.
+        let (above, below) = (past_block(-10.0, None), past_block(30.0, None));
+        assert!(!is_below(&above) && is_below(&below));
+        for start in [above, below] {
+            let expected = is_below(&start);
+            let mut path = start;
+            for y in [8.0, 12.0, 6.0, 14.0, 9.0, 11.0] {
+                path = past_block(y, Some(&path));
+                assert_eq!(is_below(&path), expected, "{y}: {path:?}");
+            }
+            // A much shorter way wins.
+            assert!(is_below(&past_block(200.0, Some(&path))));
+            assert!(!is_below(&past_block(-200.0, Some(&path))));
+        }
+    }
+
+    #[test]
+    fn section_between_ports_follows_a_drag() {
+        let mut path = route(
+            anchor(0.0, 0.0, Side::Right),
+            anchor(100.0, 80.0, Side::Left),
+            &[],
+            &[],
+        );
+        for x in [110.0, 150.0, 220.0, 90.0] {
+            let request = RouteRequest {
+                source: anchor(0.0, 0.0, Side::Right),
+                target: anchor(x, 80.0, Side::Left),
+                obstacles: &[],
+                wires: &[],
+                pending: &[],
+                previous: Some(&path),
+            };
+            let next = request.path(&MazeRouter::default()).unwrap();
+            assert_eq!(next.corners(), points(&[(x / 2.0, 0.0), (x / 2.0, 80.0)]));
+            path = next;
+        }
+    }
+
+    #[test]
+    fn extreme_values_terminate() {
+        for value in [1e4, 1e6, 1e9, 1e30, f32::MAX] {
+            for stub in [16.0, 1e-3, 1e9, 0.0, f32::NAN] {
+                let request = RouteRequest {
+                    source: anchor(value, 0.0, Side::Right),
+                    target: anchor(-value, value, Side::Left),
+                    obstacles: &[rect(-value, -value, value, value)],
+                    wires: &[],
+                    pending: &[],
+                    previous: None,
+                };
+                let path = request.path(&MazeRouter::new(stub));
+                if let Some(path) = path {
+                    assert_path(&path, request.source, request.target);
+                }
+            }
+        }
+    }
+}

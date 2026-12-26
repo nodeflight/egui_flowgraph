@@ -9,19 +9,25 @@ it without a GUI library. The editor widget for egui is in the crate
 
 - **Model:** the trait `Diagram` lists blocks and wires of the application. The
   crate keeps no copy of them.
-- **Routing:** `SimpleRouter` picks the best of a few orthogonal shapes per wire.
-  The trait `Router` replaces it. Bends that the user placed stay where they are,
-  until a moved block makes them obsolete.
+- **Routing:** `MazeRouter` leads wires around blocks and keeps wires of different
+  outputs apart. `SimpleRouter` picks the best of a few shapes per wire, in less
+  time. An application can implement the trait `Router` itself. Bends that the user
+  placed stay where they are, until a moved block makes them obsolete.
 - **Route cache:** while a block moves, only the wires that it affects are routed
   again.
-- **SVG export** with block symbols, port names, marks at ports without a wire, and wire styles of the application.
+- **SVG export** with block symbols, port names, marks at ports without a wire, and
+  wire styles of the application.
 - **Interaction geometry:** hit testing, marquee selection, junctions, and
   snapping to blocks and grid.
 - **Feature `serde`:** serialization of points, rectangles, corners,
   orientations, sides, directions, endpoints and the rule for port names.
 
-`SimpleRouter` does not see other wires, so wires from different outputs can lie
-on top of each other. In a crowded diagram, a wire can cross a block.
+`MazeRouter` places one wire after another. In a crowded diagram, a wire without a
+free way crosses a block or lies on another wire. `SimpleRouter` does not see other
+wires, so wires from different outputs can lie on top of each other.
+
+`MazeRouter` routes 250 wires between 150 blocks in 9 to 13 ms on an AMD Ryzen 7
+5800X, and `SimpleRouter` in 1 to 9 ms (`cargo bench -p egui_flowgraph_geom`).
 
 ## Example
 
@@ -62,7 +68,7 @@ impl Diagram for Pair {
     }
 }
 
-let svg = render_svg(&Scene::new(&Pair), &SimpleRouter::default(), &DefaultStyle);
+let svg = render_svg(&Scene::new(&Pair), &MazeRouter::default(), &DefaultStyle);
 assert!(svg.contains("Source"));
 ```
 

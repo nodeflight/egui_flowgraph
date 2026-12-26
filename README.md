@@ -24,16 +24,18 @@ can move.
   whose text or icons the application replaces.
 - **Custom drawing:** block symbols, wire styles, and decorations on wires.
   Colours follow the light and dark theme of egui.
-- **Replaceable router:** one trait method returns the corners of a wire.
+- **Routing** around blocks, with wires of different outputs beside each other. An
+  application replaces the router by a trait with one required method.
 - **SVG export** without a window, from a geometry crate that does not depend on
   egui.
 - **Accessibility:** screen readers and UI tests find blocks and ports by name.
 - **Storage:** optional `serde` support for the view, the selection and the
   geometry types.
 
-With 150 blocks and 250 wires, a frame takes about 1 ms of CPU time on an AMD
-Ryzen 7 5800X, and about 2.6 ms while the zoom changes
-(`cargo bench -p egui_flowgraph`).
+With 150 blocks and 250 wires, a frame takes about 1.3 ms of CPU time on an AMD
+Ryzen 7 5800X, and about 2.8 ms while the zoom changes
+(`cargo bench -p egui_flowgraph`). The frame after a change of the diagram takes 9
+to 13 ms more, because it routes all wires.
 
 ## Who does what
 
@@ -150,10 +152,10 @@ cargo run -p egui_flowgraph --example control_loop
 
 ## Limits
 
-- The built-in router picks the best of a few shapes per wire. It does not see
-  other wires, so wires from different outputs can lie on top of each other.
-- It does not search a maze: in a crowded diagram, a wire can cross a block. The
-  user can move its segments, or the application replaces the router.
+- The router places one wire after another and never revises an earlier one. In a
+  crowded diagram, wires can cross more often than necessary, and a wire without a
+  free way crosses a block or lies on another wire. The user can move its segments.
+- At the end of a drag, wires that the drag did not touch can take another way.
 - Wires have no labels of their own; decorations can paint text.
 - Copy and paste, alignment and distribution of blocks are not included.
 - Tests run on Linux. Touch input, macOS and Windows are not tested.

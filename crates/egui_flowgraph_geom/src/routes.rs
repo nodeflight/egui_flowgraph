@@ -1,5 +1,6 @@
 //! Paths of all wires of a scene, cached between frames.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -13,9 +14,13 @@ use crate::{Anchor, Diagram, Path, Point, Rect, Route, RouteRequest, Router, Sce
 ///
 /// - [`update`](Routes::update) gives the same paths as a routing from
 ///   scratch.
-/// - [`update_during_drag`](Routes::update_during_drag) reroutes only wires
-///   near blocks that moved, and is meant for the frames of a block drag. The
-///   next `update` routes all automatic wires again.
+/// - [`update_during_drag`](Routes::update_during_drag) reroutes only the wires
+///   that changed and those in the way of moved blocks, and is meant for the frames
+///   of a drag. The next `update` routes all automatic wires again.
+///
+/// The paths depend on the diagram only, and not on the order in which it lists
+/// the wires. A router that considers other wires gets the ones with bends placed
+/// by the user first, and then each automatic wire after all shorter ones.
 ///
 /// Both return the number of wires they routed, which is zero for an unchanged
 /// scene. Both route every wire again when the router is replaced, which they
@@ -29,7 +34,7 @@ use crate::{Anchor, Diagram, Path, Point, Rect, Route, RouteRequest, Router, Sce
 /// # use egui_flowgraph_geom::*;
 /// fn wire_length<D: Diagram>(diagram: &D, routes: &mut Routes<D::WireId>) -> f32 {
 ///     let scene = Scene::new(diagram);
-///     routes.update(&scene, &SimpleRouter::default());
+///     routes.update(&scene, &MazeRouter::default());
 ///     let segments = routes.iter().flat_map(|(_, path)| path.segments());
 ///     segments.map(|(a, b)| (b.x - a.x).abs() + (b.y - a.y).abs()).sum()
 /// }
@@ -37,16 +42,16 @@ use crate::{Anchor, Diagram, Path, Point, Rect, Route, RouteRequest, Router, Sce
 #[derive(Debug, Clone)]
 pub struct Routes<W> {
     wires: Vec<Routed<W>>,
-    basis: Option<Basis>,
+    basis: Option<Basis<W>>,
 }
 
 /// Inputs shared by all wires.
 #[derive(Debug, Clone)]
-struct Basis {
+struct Basis<W> {
     /// Rectangles of the blocks with finite coordinates.
     obstacles: Vec<Rect>,
     router: RouterKey,
-    freshness: Freshness,
+    freshness: Freshness<W>,
 }
 
 /// Identifies a router and its settings.
@@ -57,12 +62,20 @@ struct RouterKey {
     stub: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Freshness {
-    /// Every path belongs to the obstacles of the basis.
+#[derive(Debug, Clone)]
+enum Freshness<W> {
+    /// Every path belongs to the obstacles of the basis and to the other wires.
     Settled,
-    /// Paths away from moved blocks may belong to earlier obstacles.
-    Dragging,
+    /// Paths may belong to earlier obstacles or wires.
+    Dragging(Before<W>),
+}
+
+/// State from before a drag. A wire returns to its path from then as soon as
+/// possible.
+#[derive(Debug, Clone)]
+struct Before<W> {
+    wires: Vec<Routed<W>>,
+    obstacles: Vec<Rect>,
 }
 
 #[derive(Debug, Clone)]
@@ -90,12 +103,26 @@ enum Inputs {
     },
 }
 
-/// Automatic wires that need a new path although their ends are unchanged.
-enum Affected {
-    None,
-    /// Wires near one of the rectangles.
-    Near(Vec<Rect>),
-    All,
+/// What an update does with automatic wires whose ends are unchanged.
+enum Plan<W> {
+    /// Keeps the paths.
+    Keep,
+    RouteAll,
+    /// Keeps the paths that are clear of moved blocks.
+    Drag {
+        before: Before<W>,
+        /// New rectangles of the blocks that moved since the previous update.
+        moved: Vec<Rect>,
+        /// Rectangles of the other blocks.
+        resting: Vec<Rect>,
+    },
+}
+
+/// Purpose of an update.
+#[derive(Clone, Copy, PartialEq)]
+enum Goal {
+    Settle,
+    Drag,
 }
 
 impl<W> Default for Routes<W> {
@@ -120,22 +147,30 @@ impl<W: Clone + Eq + Hash> Routes<W> {
 
     /// Updates the paths to `scene` and returns the number of routed wires.
     ///
-    /// Routes all automatic wires if a block changed or if a drag preceded,
-    /// and otherwise only the wires whose ends or bends changed.
+    /// Routes all automatic wires if a block changed or if a drag preceded. If a
+    /// wire changed, it routes all of them for a router that
+    /// [depends on other wires](Router::depends_on_wires), and only the changed
+    /// ones otherwise.
     pub fn update<D>(&mut self, scene: &Scene<'_, D>, router: &dyn Router) -> usize
     where
         D: Diagram<WireId = W>,
     {
-        self.refresh(scene, router, Freshness::Settled)
+        self.refresh(scene, router, Goal::Settle)
     }
 
-    /// Updates the paths while the user drags blocks, and returns the number of
-    /// routed wires.
+    /// Updates the paths while the user drags blocks or wires, and returns the
+    /// number of routed wires.
     ///
     /// Routes the wires whose ends or bends changed, and the automatic wires
-    /// that cross a moved block or pass it within the stub length of the
-    /// router, at its old or new position. The other wires keep their paths,
-    /// so [`update`](Routes::update) has to follow when the drag ends.
+    /// that a moved block covers or approaches to less than half the stub length of
+    /// the router. The other wires keep their paths, and the routed ones keep clear
+    /// of them. A wire returns to its path from before the drag when its ends and
+    /// the moved blocks allow it. A wire within a moved group keeps its shape, if the
+    /// router depends on other wires.
+    ///
+    /// The router receives the previous path of each wire, so that it can avoid
+    /// jumps between shapes of similar quality. The paths therefore depend on the
+    /// way of the drag, and [`update`](Routes::update) has to follow at its end.
     ///
     /// Routes all automatic wires if blocks were added, removed or put in
     /// another order.
@@ -143,13 +178,49 @@ impl<W: Clone + Eq + Hash> Routes<W> {
     where
         D: Diagram<WireId = W>,
     {
-        self.refresh(scene, router, Freshness::Dragging)
+        self.refresh(scene, router, Goal::Drag)
     }
 
     /// Returns the path of the wire at `index` in [`Scene::wires`]; `None` if
     /// the wire has no geometry.
     pub fn path(&self, index: usize) -> Option<&Path> {
         self.wires.get(index)?.path.as_ref()
+    }
+
+    /// Returns the path that an automatic wire between two ports takes beside the
+    /// wires of this cache, for a wire that the scene does not list, such as one
+    /// that the user draws; `None` if the wire has no geometry.
+    ///
+    /// `scene` gives the blocks. `replaced` names a wire of the cache that the new
+    /// one replaces. After the application adds the wire,
+    /// [`update`](Routes::update) routes all wires together and can give it another
+    /// path.
+    pub fn path_between<D>(
+        &self,
+        scene: &Scene<'_, D>,
+        router: &dyn Router,
+        source: Anchor,
+        target: Anchor,
+        replaced: Option<&W>,
+    ) -> Option<Path>
+    where
+        D: Diagram<WireId = W>,
+    {
+        let others = self.wires.iter().filter(|wire| Some(&wire.id) != replaced);
+        let wires: Vec<Path> = if router.depends_on_wires() {
+            others.filter_map(|wire| wire.path.clone()).collect()
+        } else {
+            vec![]
+        };
+        let request = RouteRequest {
+            source,
+            target,
+            obstacles: &scene.obstacles(),
+            wires: &wires,
+            pending: &[],
+            previous: None,
+        };
+        request.path(router)
     }
 
     /// Returns the paths in drawing order, each with the index of its wire in
@@ -159,95 +230,344 @@ impl<W: Clone + Eq + Hash> Routes<W> {
         paths.filter_map(|(i, wire)| Some((i, wire.path.as_ref()?)))
     }
 
-    fn refresh<D>(&mut self, scene: &Scene<'_, D>, router: &dyn Router, goal: Freshness) -> usize
+    fn refresh<D>(&mut self, scene: &Scene<'_, D>, router: &dyn Router, goal: Goal) -> usize
     where
         D: Diagram<WireId = W>,
     {
         let stub = router.stub();
         let obstacles = scene.obstacles();
-
         let key = RouterKey {
             cache_key: router.cache_key(),
             stub: stub.to_bits(),
         };
-        self.basis.take_if(|basis| basis.router != key);
-        let (affected, freshness) = match &self.basis {
-            None => {
-                self.wires.clear();
-                (Affected::All, Freshness::Settled)
-            }
-            Some(basis) => basis.compare(&obstacles, goal),
-        };
+        let basis = self.basis.take().filter(|basis| basis.router == key);
+        if basis.is_none() {
+            self.wires.clear();
+        }
 
         let mut old = OldWires::new(std::mem::take(&mut self.wires));
-        let mut routed = 0;
-        self.wires = scene
+        let wires: Vec<(W, Inputs, Option<Routed<W>>)> = scene
             .wires()
             .iter()
             .enumerate()
             .map(|(i, wire)| {
-                let inputs = Inputs::new(scene, wire);
-                if let Some(old) = old.take(i, &wire.id)
-                    && old.inputs == inputs
-                    && !affected.includes(&old, stub)
-                {
-                    return old;
-                }
-                if inputs != Inputs::Unroutable {
-                    routed += 1;
-                }
-                Routed {
-                    id: wire.id.clone(),
-                    path: inputs.path(&obstacles, router),
-                    inputs,
-                }
+                let id = wire.id.clone();
+                let old = old.take(i, &id);
+                (id, Inputs::new(scene, wire), old)
             })
             .collect();
+        let is_same = |(_, inputs, old): &(W, Inputs, Option<Routed<W>>)| {
+            old.as_ref().is_some_and(|old| old.inputs == *inputs)
+        };
+        let wires_changed =
+            router.depends_on_wires() && !(old.is_empty() && wires.iter().all(is_same));
+        let plan = match basis {
+            None => Plan::RouteAll,
+            Some(basis) => basis.plan(&obstacles, wires_changed, goal, || {
+                let listed = wires.iter().filter_map(|(.., old)| old.as_ref());
+                listed.chain(old.rest()).cloned().collect()
+            }),
+        };
+
+        // Paths that later wires see, and the wires that they belong to.
+        let mut placed = Placed::with_capacity(wires.len());
+        let mut automatic = vec![];
+        let mut routed = 0;
+        let mut finder = plan.finder(&obstacles, router);
+        self.wires = Vec::with_capacity(wires.len());
+        for (i, (id, inputs, old)) in wires.into_iter().enumerate() {
+            match finder.keep(i, &id, &inputs, old) {
+                Kept::Path(path) => placed.add(i, path),
+                Kept::Nothing { previous } => match &inputs {
+                    Inputs::Unroutable => {}
+                    Inputs::Automatic { source, target } => {
+                        routed += 1;
+                        automatic.push(Request {
+                            wire: i,
+                            source: *source,
+                            target: *target,
+                            previous,
+                        });
+                    }
+                    Inputs::Manual {
+                        source,
+                        target,
+                        bends,
+                    } => {
+                        routed += 1;
+                        placed.add(i, Path::through(*source, *target, bends, stub));
+                    }
+                },
+            }
+            self.wires.push(Routed {
+                id,
+                inputs,
+                path: None,
+            });
+        }
+        automatic.sort_by(Request::order);
+        placed.route(&automatic, &obstacles, router);
+        for (path, wire) in placed.paths.into_iter().zip(placed.wires) {
+            self.wires[wire].path = Some(path);
+        }
         self.basis = Some(Basis {
             obstacles,
             router: key,
-            freshness,
+            freshness: plan.freshness(),
         });
         routed
     }
 }
 
-impl Basis {
-    /// Returns the wires to reroute for new obstacles, and the state that
-    /// follows.
-    fn compare(&self, obstacles: &[Rect], goal: Freshness) -> (Affected, Freshness) {
-        let unchanged = self.obstacles == obstacles;
+impl<W> Basis<W> {
+    /// Returns how to update the paths for new obstacles.
+    ///
+    /// `wires_changed` is set if a wire was added, removed or changed, and the
+    /// router considers this for the others. `wires` returns the wires of the
+    /// previous update.
+    fn plan(
+        self,
+        obstacles: &[Rect],
+        wires_changed: bool,
+        goal: Goal,
+        wires: impl FnOnce() -> Vec<Routed<W>>,
+    ) -> Plan<W> {
+        let unchanged = self.obstacles == obstacles && !wires_changed;
+        let same_blocks = self.obstacles.len() == obstacles.len();
         match (goal, self.freshness) {
-            (_, Freshness::Settled) if unchanged => (Affected::None, Freshness::Settled),
-            (Freshness::Settled, _) => (Affected::All, Freshness::Settled),
-            (Freshness::Dragging, _) if self.obstacles.len() != obstacles.len() => {
-                (Affected::All, Freshness::Settled)
-            }
-            (Freshness::Dragging, _) => {
+            (_, Freshness::Settled) if unchanged => Plan::Keep,
+            (Goal::Drag, freshness) if same_blocks => {
                 let pairs = self.obstacles.iter().zip(obstacles);
-                let moved = pairs.filter(|(old, new)| old != new);
-                let rects = moved.flat_map(|(old, new)| [*old, *new]).collect();
-                (Affected::Near(rects), Freshness::Dragging)
+                let (resting, moved): (Vec<_>, Vec<_>) = pairs.partition(|(old, new)| old == new);
+                let new = |pairs: Vec<(&Rect, &Rect)>| pairs.iter().map(|(_, new)| **new).collect();
+                Plan::Drag {
+                    moved: new(moved),
+                    resting: new(resting),
+                    before: match freshness {
+                        Freshness::Dragging(before) => before,
+                        Freshness::Settled => Before {
+                            wires: wires(),
+                            obstacles: self.obstacles,
+                        },
+                    },
+                }
+            }
+            (Goal::Settle | Goal::Drag, _) => Plan::RouteAll,
+        }
+    }
+}
+
+impl<W: Clone + Eq + Hash> Plan<W> {
+    /// Returns the state after the update.
+    fn freshness(self) -> Freshness<W> {
+        match self {
+            Plan::Keep | Plan::RouteAll => Freshness::Settled,
+            Plan::Drag { before, .. } => Freshness::Dragging(before),
+        }
+    }
+
+    fn finder(&self, obstacles: &[Rect], router: &dyn Router) -> Finder<'_, W> {
+        let stub = router.stub();
+        match self {
+            Plan::Keep => Finder::Keep,
+            Plan::RouteAll => Finder::RouteAll,
+            Plan::Drag {
+                before,
+                moved,
+                resting,
+            } => {
+                let pairs = before.obstacles.iter().zip(obstacles);
+                let displaced = pairs.filter(|(old, new)| old != new);
+                Finder::Drag {
+                    before: Listed::new(&before.wires),
+                    // Routers keep half a stub of distance. The factor tolerates
+                    // rounding.
+                    moved: Clearance::new(moved.iter(), stub * 0.49),
+                    group: router.depends_on_wires().then(|| {
+                        // Blocks of the group can be closer than the preferred distance.
+                        let mut clearance = Clearance::new(resting.iter(), stub * 0.49);
+                        clearance.0.extend(moved);
+                        clearance
+                    }),
+                    displaced: Clearance::new(displaced.map(|(_, new)| new), stub * 0.49),
+                }
             }
         }
     }
 }
 
-impl Affected {
-    fn includes<W>(&self, wire: &Routed<W>, stub: f32) -> bool {
-        let Inputs::Automatic { .. } = wire.inputs else {
-            return false;
+/// Finds paths that an update keeps.
+enum Finder<'a, W> {
+    Keep,
+    RouteAll,
+    Drag {
+        before: Listed<'a, W>,
+        /// Blocks that moved since the previous update.
+        moved: Clearance,
+        /// Blocks that a wire within a moved group avoids. `None` for a router that
+        /// ignores other wires: it is fast enough to route these wires.
+        group: Option<Clearance>,
+        /// Blocks that are not where they were before the drag.
+        displaced: Clearance,
+    },
+}
+
+enum Kept {
+    Path(Option<Path>),
+    Nothing {
+        /// Path of the wire in the previous frame of the drag.
+        previous: Option<Path>,
+    },
+}
+
+impl<W: Clone + Eq + Hash> Finder<'_, W> {
+    fn keep(&mut self, index: usize, id: &W, inputs: &Inputs, old: Option<Routed<W>>) -> Kept {
+        let is_automatic = matches!(inputs, Inputs::Automatic { .. });
+        let is_same = old.as_ref().is_some_and(|old| old.inputs == *inputs);
+        // Bends that the user placed do not bind an automatic route.
+        let was_automatic = |old: &Routed<W>| matches!(old.inputs, Inputs::Automatic { .. });
+        let is_free = old.as_ref().is_some_and(was_automatic);
+        let old = old.and_then(|old| old.path);
+        match self {
+            Finder::RouteAll if is_automatic => Kept::Nothing { previous: None },
+            Finder::Drag {
+                before,
+                moved,
+                group,
+                displaced,
+            } if is_automatic => {
+                let before = before.get(index, id);
+                let before = before.filter(|before| before.inputs == *inputs);
+                if let Some(before) = before
+                    && displaced.allows(before.path.as_ref())
+                {
+                    Kept::Path(before.path.clone())
+                } else if is_same && moved.allows(old.as_ref()) {
+                    Kept::Path(old)
+                } else if let (Some(group), Some(old)) = (group, &old)
+                    && is_free
+                    && let Some(shifted) = shifted(old, inputs)
+                    && group.allows(Some(&shifted))
+                {
+                    Kept::Path(Some(shifted))
+                } else {
+                    Kept::Nothing {
+                        previous: old.filter(|_| is_free),
+                    }
+                }
+            }
+            _ if is_same => Kept::Path(old),
+            _ => Kept::Nothing { previous: None },
+        }
+    }
+}
+
+/// Returns the path of a wire whose ends moved together; `None` if they did not.
+fn shifted(path: &Path, inputs: &Inputs) -> Option<Path> {
+    let Inputs::Automatic { source, target } = inputs else {
+        return None;
+    };
+    let steps = [(path.source(), source), (path.target(), target)].map(|(old, new)| {
+        let step = new.position - old.position;
+        (step, old.side == new.side)
+    });
+    let [(first, is_first_side), (second, is_second_side)] = steps;
+    // The tolerance covers rounding of the ports.
+    let is_same = (first.x - second.x).abs() < 0.01 && (first.y - second.y).abs() < 0.01;
+    let is_moved = first.x != 0.0 || first.y != 0.0;
+    if !(is_same && is_moved && is_first_side && is_second_side) {
+        return None;
+    }
+    path.translated(*source, *target)
+}
+
+/// Rectangles that a path has to avoid.
+struct Clearance(Vec<Rect>);
+
+impl Clearance {
+    fn new<'a>(rects: impl Iterator<Item = &'a Rect>, distance: f32) -> Self {
+        Self(rects.map(|rect| rect.expanded(distance)).collect())
+    }
+
+    /// Returns whether the path avoids all rectangles. A wire without a path does
+    /// so if there are none.
+    fn allows(&self, path: Option<&Path>) -> bool {
+        self.0
+            .iter()
+            .all(|rect| path.is_some_and(|path| !path.segments().any(|(a, b)| enters(a, b, rect))))
+    }
+}
+
+/// Automatic wire to route.
+struct Request {
+    /// Index of the wire in the scene.
+    wire: usize,
+    source: Anchor,
+    target: Anchor,
+    previous: Option<Path>,
+}
+
+impl Request {
+    /// Orders wires by their geometry, the shortest first, so that the paths do not
+    /// depend on the order in which the application lists the wires. Short wires
+    /// have the fewest ways to go. Wires that compare equal get the same path.
+    fn order(&self, other: &Self) -> Ordering {
+        let key = |request: &Self| {
+            let (from, to) = (request.source.position, request.target.position);
+            let distance = (to.x - from.x).abs() + (to.y - from.y).abs();
+            [distance, from.x, from.y, to.x, to.y]
         };
-        match (self, &wire.path) {
-            (Affected::None, _) => false,
-            (Affected::All, _) => true,
-            (Affected::Near(rects), None) => !rects.is_empty(),
-            // Detours pass a block at the stub length. The factor includes them
-            // despite rounding.
-            (Affected::Near(rects), Some(path)) => rects.iter().any(|rect| {
-                let near = rect.expanded(stub * 1.01);
-                path.segments().any(|(a, b)| enters(a, b, &near))
-            }),
+        let sides = |request: &Self| [request.source.side as u8, request.target.side as u8];
+        let positions = key(self).into_iter().zip(key(other));
+        positions
+            .map(|(a, b)| a.total_cmp(&b))
+            .find(|order| order.is_ne())
+            .unwrap_or_else(|| sides(self).cmp(&sides(other)))
+    }
+}
+
+/// Paths of the wires that are done, each with the index of its wire.
+struct Placed {
+    paths: Vec<Path>,
+    wires: Vec<usize>,
+}
+
+impl Placed {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            paths: Vec::with_capacity(capacity),
+            wires: Vec::with_capacity(capacity),
+        }
+    }
+
+    fn add(&mut self, wire: usize, path: Option<Path>) {
+        if let Some(path) = path {
+            self.paths.push(path);
+            self.wires.push(wire);
+        }
+    }
+
+    /// Routes automatic wires in the given order.
+    fn route(&mut self, requests: &[Request], obstacles: &[Rect], router: &dyn Router) {
+        let ends = requests.iter().flat_map(|r| [r.source, r.target]);
+        let ends: Vec<Anchor> = ends.collect();
+        for (i, request) in requests.iter().enumerate() {
+            let (wires, pending): (&[Path], &[Anchor]) = if router.depends_on_wires() {
+                (&self.paths, &ends[2 * i + 2..])
+            } else {
+                (&[], &[])
+            };
+            let (source, target) = (request.source, request.target);
+            let path = RouteRequest {
+                source,
+                target,
+                obstacles,
+                wires,
+                pending,
+                previous: request.previous.as_ref(),
+            }
+            .path(router);
+            self.add(request.wire, path);
         }
     }
 }
@@ -273,34 +593,20 @@ impl Inputs {
             }
         }
     }
-
-    fn path(&self, obstacles: &[Rect], router: &dyn Router) -> Option<Path> {
-        match self {
-            Inputs::Unroutable => None,
-            Inputs::Automatic { source, target } => {
-                let request = RouteRequest {
-                    source: *source,
-                    target: *target,
-                    obstacles,
-                };
-                request.path(router)
-            }
-            Inputs::Manual {
-                source,
-                target,
-                bends,
-            } => Path::through(*source, *target, bends, router.stub()),
-        }
-    }
 }
 
 impl<D: Diagram> Scene<'_, D> {
     /// Returns the path of one wire, which equals the path that
     /// [`Routes::update`] gives it; `None` if the wire has no geometry.
     ///
-    /// [`Routes`] is faster for all wires of a diagram.
+    /// Routes the whole diagram if the router
+    /// [depends on other wires](Router::depends_on_wires). A program that needs
+    /// several paths keeps a [`Routes`].
     pub fn path(&self, wire: &WireOf<'_, D>, router: &dyn Router) -> Option<Path> {
-        Inputs::new(self, wire).path(&self.obstacles(), router)
+        let index = self.wires().iter().position(|other| other.id == wire.id)?;
+        let mut routes = Routes::new();
+        routes.update(self, router);
+        routes.path(index).cloned()
     }
 }
 
@@ -317,6 +623,16 @@ impl<W: Clone + Eq + Hash> OldWires<W> {
             wires: wires.into_iter().map(Some).collect(),
             by_id: None,
         }
+    }
+
+    /// Returns whether all wires were taken.
+    fn is_empty(&self) -> bool {
+        self.rest().next().is_none()
+    }
+
+    /// Returns the wires that were not taken.
+    fn rest(&self) -> impl Iterator<Item = &Routed<W>> {
+        self.wires.iter().flatten()
     }
 
     fn take(&mut self, index: usize, id: &W) -> Option<Routed<W>> {
@@ -336,16 +652,45 @@ impl<W: Clone + Eq + Hash> OldWires<W> {
     }
 }
 
+/// Wires from before a drag, found like [`OldWires`].
+struct Listed<'a, W> {
+    wires: &'a [Routed<W>],
+    by_id: Option<HashMap<&'a W, usize>>,
+}
+
+impl<'a, W: Eq + Hash> Listed<'a, W> {
+    const fn new(wires: &'a [Routed<W>]) -> Self {
+        Self { wires, by_id: None }
+    }
+
+    fn get(&mut self, index: usize, id: &W) -> Option<&'a Routed<W>> {
+        if let Some(wire) = self.wires.get(index)
+            && wire.id == *id
+        {
+            return Some(wire);
+        }
+        let wires = self.wires;
+        let by_id = self.by_id.get_or_insert_with(|| {
+            let wires = wires.iter().enumerate();
+            wires.map(|(i, wire)| (&wire.id, i)).collect()
+        });
+        by_id.get(id).map(|&i| &wires[i])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::{Rng, TestDiagram, assert_path, points, rect};
-    use crate::{SimpleRouter, Vec2};
+    use crate::{MazeRouter, SimpleRouter, Vec2};
 
     fn fresh(diagram: &TestDiagram) -> Vec<Option<Path>> {
-        let scene = Scene::new(diagram);
+        fresh_with(diagram, &SimpleRouter::default())
+    }
+
+    fn fresh_with(diagram: &TestDiagram, router: &dyn Router) -> Vec<Option<Path>> {
         let mut routes = Routes::new();
-        routes.update(&scene, &SimpleRouter::default());
+        routes.update(&Scene::new(diagram), router);
         paths(&routes)
     }
 
@@ -397,9 +742,10 @@ mod tests {
         diagram.blocks[lone as usize].rect = rect(250.0, 0.0, 40.0, 20.0);
         assert_eq!(drag(&mut routes, &diagram), 1);
         assert_eq!(drag(&mut routes, &diagram), 0);
-        // Away again: the old position counts.
+        // Away again: the wire returns to its path without routing.
         diagram.blocks[lone as usize].rect = rect(250.0, 500.0, 40.0, 20.0);
-        assert_eq!(drag(&mut routes, &diagram), 1);
+        assert_eq!(drag(&mut routes, &diagram), 0);
+        assert_eq!(paths(&routes), fresh(&diagram));
         // A connected block takes both of its wires along.
         diagram.move_block(5, Vec2::new(0.0, 30.0));
         assert_eq!(drag(&mut routes, &diagram), 1);
@@ -418,9 +764,122 @@ mod tests {
         diagram.wires[4].bends = vec![rng.point(60)];
         diagram.wire(0, 99);
         let scene = Scene::new(&diagram);
-        let router = SimpleRouter::default();
-        let single = scene.wires().iter().map(|wire| scene.path(wire, &router));
-        assert_eq!(single.collect::<Vec<_>>(), fresh(&diagram));
+        let routers: [&dyn Router; 2] = [&SimpleRouter::default(), &MazeRouter::default()];
+        for router in routers {
+            let single = scene.wires().iter().map(|wire| scene.path(wire, router));
+            let single: Vec<_> = single.collect();
+            assert_eq!(single, fresh_with(&diagram, router));
+        }
+    }
+
+    #[test]
+    fn dependent_wires_route_together_except_during_a_drag() {
+        let router = MazeRouter::default();
+        let mut diagram = chain(5);
+        let mut routes = Routes::new();
+        let update = |routes: &mut Routes<u32>, diagram: &TestDiagram| {
+            let routed = routes.update(&Scene::new(diagram), &router);
+            assert_eq!(paths(routes), fresh_with(diagram, &router));
+            routed
+        };
+        assert_eq!(update(&mut routes, &diagram), 4);
+        assert_eq!(update(&mut routes, &diagram), 0);
+        // Another order changes nothing.
+        diagram.wires.rotate_left(1);
+        assert_eq!(update(&mut routes, &diagram), 0);
+
+        let before = paths(&routes);
+        let added = diagram.wire(3, 0);
+        let scene = Scene::new(&diagram);
+        assert_eq!(routes.update_during_drag(&scene, &router), 1);
+        assert_eq!(paths(&routes)[..4], before);
+        assert_eq!(update(&mut routes, &diagram), 5);
+        assert_eq!(update(&mut routes, &diagram), 0);
+
+        diagram.wires.retain(|wire| wire.id != added);
+        assert_eq!(update(&mut routes, &diagram), 4);
+        assert_eq!(paths(&routes), before);
+        // The user places bends.
+        diagram.wires[0].bends = points(&[(160.0, 10.0), (160.0, 60.0)]);
+        assert_eq!(update(&mut routes, &diagram), 4);
+    }
+
+    #[test]
+    fn wires_return_to_their_paths_within_a_drag() {
+        let mut rng = Rng::new(12);
+        let router = MazeRouter::default();
+        for _ in 0..20 {
+            let mut diagram = TestDiagram::random(&mut rng, 20, 35);
+            let mut routes = Routes::new();
+            routes.update(&Scene::new(&diagram), &router);
+            let before = paths(&routes);
+            let block = rng.below(20);
+            let start = diagram.blocks[block].rect;
+            for _ in 0..4 {
+                let step = rng.point(20) - Point::new(100.0, 100.0);
+                diagram.blocks[block].rect = start.translated(step);
+                routes.update_during_drag(&Scene::new(&diagram), &router);
+            }
+            diagram.blocks[block].rect = start;
+            routes.update_during_drag(&Scene::new(&diagram), &router);
+            assert_eq!(paths(&routes), before);
+        }
+    }
+
+    #[test]
+    fn group_takes_its_wires_along() {
+        let router = MazeRouter::default();
+        let mut diagram = chain(3);
+        diagram.block(300.0, 200.0);
+        diagram.move_block(1, Vec2::new(0.0, 60.0));
+        let mut routes = Routes::new();
+        routes.update(&Scene::new(&diagram), &router);
+        let corners = routes.path(0).unwrap().corners().to_vec();
+        assert_eq!(corners.len(), 2);
+        let step = Vec2::new(0.3, 7.7);
+        diagram.move_block(0, step);
+        diagram.move_block(1, step);
+        // Only the wire that leaves the group is routed.
+        let routed = routes.update_during_drag(&Scene::new(&diagram), &router);
+        assert_eq!(routed, 1);
+        for (new, old) in routes.path(0).unwrap().corners().iter().zip(corners) {
+            let rest = *new - (old + step);
+            assert!(rest.x.abs() + rest.y.abs() < 0.01, "{new:?}");
+        }
+        // A block in the way makes the router choose again.
+        diagram.blocks[3].rect = rect(65.0, 30.0, 10.0, 40.0);
+        diagram.move_block(0, step);
+        diagram.move_block(1, step);
+        let scene = Scene::new(&diagram);
+        routes.update_during_drag(&scene, &router);
+        let blocks = scene.obstacles();
+        let mut segments = routes.path(0).unwrap().segments();
+        assert!(segments.all(|(a, b)| !blocks.iter().any(|rect| enters(a, b, rect))));
+    }
+
+    #[test]
+    fn new_wire_keeps_clear_of_the_others() {
+        let mut diagram = TestDiagram::default();
+        for (x, y) in [(0.0, 0.0), (0.0, 40.0), (200.0, 100.0), (200.0, 140.0)] {
+            diagram.block(x, y);
+        }
+        let old = diagram.wire(0, 2);
+        let scene = Scene::new(&diagram);
+        let router = MazeRouter::default();
+        let mut routes = Routes::new();
+        routes.update(&scene, &router);
+        let anchor = |block, port| scene.anchor(&crate::Endpoint::new(block, port)).unwrap();
+        let (source, target) = (anchor(1, "out"), anchor(3, "in"));
+        let between = |routes: &Routes<u32>, replaced| {
+            let path = routes.path_between(&scene, &router, source, target, replaced);
+            path.unwrap()
+        };
+        let beside = between(&routes, None);
+        let alone = between(&Routes::new(), None);
+        assert_ne!(beside, alone);
+        let x = routes.path(0).unwrap().corners()[0].x;
+        assert!((beside.corners()[0].x - x).abs() >= 8.0);
+        assert_eq!(between(&routes, Some(&old)), alone);
     }
 
     #[test]
@@ -553,8 +1012,15 @@ mod tests {
 
     #[test]
     fn random_edits_end_in_the_fresh_routing() {
+        let routers: [&dyn Router; 2] = [&SimpleRouter::default(), &MazeRouter::default()];
+        for router in routers {
+            random_edits(router);
+        }
+    }
+
+    fn random_edits(router: &dyn Router) {
         let mut rng = Rng::new(5);
-        for _ in 0..40 {
+        for _ in 0..30 {
             let mut diagram = TestDiagram::random(&mut rng, 20, 35);
             let mut routes = Routes::new();
             for _ in 0..6 {
@@ -562,7 +1028,7 @@ mod tests {
                 for _ in 0..rng.below(5) {
                     let step = rng.point(9) - Point::new(40.0, 40.0);
                     diagram.move_block(block, step);
-                    drag(&mut routes, &diagram);
+                    routes.update_during_drag(&Scene::new(&diagram), router);
                     for (i, wire) in diagram.wires.iter().enumerate() {
                         // Stale paths still end at the ports.
                         let scene = Scene::new(&diagram);
@@ -581,9 +1047,10 @@ mod tests {
                     }
                     _ => {}
                 }
-                update(&mut routes, &diagram);
-                assert_eq!(paths(&routes), fresh(&diagram));
-                assert_eq!(update(&mut routes, &diagram), 0);
+                let scene = Scene::new(&diagram);
+                routes.update(&scene, router);
+                assert_eq!(paths(&routes), fresh_with(&diagram, router));
+                assert_eq!(routes.update(&scene, router), 0);
             }
         }
     }

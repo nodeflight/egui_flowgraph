@@ -7,9 +7,7 @@ use egui::{AsIdSalt, IdSalt, Response, Role, Sense, Ui, UiBuilder, WidgetInfo, v
 
 use crate::controls::{pointer_on_panel, show_panel};
 use crate::edit::{Edit, Overlay};
-use crate::geom::{
-    BlockOf, Corner, DEFAULT_STUB, Diagram, Hit, Router, Scene, SimpleRouter, bounds,
-};
+use crate::geom::{BlockOf, Corner, DEFAULT_STUB, Diagram, Hit, MazeRouter, Router, Scene, bounds};
 use crate::interact::{Interaction, Outcome, cursor, hovered, resizable_block, select_block};
 use crate::paint::Paint;
 use crate::state::{Drag, Item};
@@ -66,7 +64,7 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
             diagram,
             state,
             appearance: &DefaultAppearance,
-            router: &SimpleRouter { stub: DEFAULT_STUB },
+            router: const { &MazeRouter::new(DEFAULT_STUB) },
             grid: Some(DEFAULT_GRID),
             keys: true,
             view_panel: ViewPanel::Shown {
@@ -85,7 +83,7 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
         self
     }
 
-    /// Replaces the router of automatic wires, which is [`SimpleRouter`] by
+    /// Replaces the router of automatic wires, which is [`MazeRouter`] by
     /// default.
     ///
     /// All wires are routed again when [`Router::cache_key`] changes.
@@ -162,8 +160,7 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
         let mut scene = Scene::new(self.diagram);
         let state = self.state;
         state.selection.retain_existing(&scene);
-        // During an edit, the routes belong to its preview. Only the edit itself
-        // needs routes then, and it does not take them from here.
+        // During an edit, the routes belong to its preview.
         let was_editing = matches!(state.session.drag, Some(Drag::Edit { .. }));
         if !was_editing {
             state.session.routes.update(&scene, self.router);
@@ -203,15 +200,12 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
         }
         .run();
         let rewired = edit.as_ref().and_then(|edit| edit.preview(&mut scene));
-        match edit.as_ref().and_then(|edit| edit.event.as_ref()) {
-            Some(Event::Move { .. } | Event::Resize { .. }) => {
-                let routes = &mut state.session.routes;
-                routes.update_during_drag(&scene, self.router);
-            }
-            _ if was_editing || edit.is_some() => {
-                state.session.routes.update(&scene, self.router);
-            }
-            _ => {}
+        // The wires that an edit does not touch stay in place until it ends.
+        if edit.is_some() {
+            let routes = &mut state.session.routes;
+            routes.update_during_drag(&scene, self.router);
+        } else if was_editing {
+            state.session.routes.update(&scene, self.router);
         }
         // The size is not final in a sizing pass or while a panel opens.
         let is_sized = rect.width() >= 1.0 && rect.height() >= 1.0 && !ui.is_sizing_pass();

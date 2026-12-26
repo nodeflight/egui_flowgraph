@@ -9,8 +9,8 @@ use egui_flowgraph::egui::{
     self, CursorIcon, Event as Input, Key, Modifiers, PointerButton, Pos2, Ui, vec2,
 };
 use egui_flowgraph::geom::{
-    Block, BlockOf, Diagram, Endpoint, Orientation, Path, Point, Port, PortRefOf, Rect, Route,
-    RouteChange, Wire, WireOf,
+    Block, BlockOf, Diagram, Endpoint, MazeRouter, Orientation, Path, Point, Port, PortRefOf, Rect,
+    Route, RouteChange, Router, Routes, Scene, SimpleRouter, Wire, WireOf,
 };
 use egui_flowgraph::*;
 use egui_kittest::Harness;
@@ -251,6 +251,7 @@ struct Pane {
     text: String,
     visible: bool,
     keys: bool,
+    router: Box<dyn Router>,
 }
 
 impl Pane {
@@ -267,6 +268,9 @@ impl Pane {
             text: String::new(),
             visible: true,
             keys: true,
+            // Its routes do not depend on the way of a drag, so a preview equals the
+            // result exactly.
+            router: Box::new(SimpleRouter::default()),
         }
     }
 
@@ -280,6 +284,7 @@ impl Pane {
         let camera = Camera::default();
         let output = Flowgraph::new(&self.model, &mut self.state)
             .appearance(&camera)
+            .router(&*self.router)
             .keys(self.keys)
             .show(ui);
         self.picture = camera.0.into_inner();
@@ -460,6 +465,28 @@ fn small_moves_keep_the_detour() {
         drag_by(&mut h, from, by);
         assert_eq!(h.state().events, [moved(&[block], by.0, by.1, &[])]);
     }
+}
+
+#[test]
+fn finished_drags_route_like_an_export() {
+    let mut h = harness();
+    h.state_mut().router = Box::new(MazeRouter::default());
+    h.run();
+    for (from, by) in [
+        ((30.0, 20.0), (60.0, 140.0)),
+        ((230.0, 20.0), (-120.0, -60.0)),
+    ] {
+        begin(&mut h, from, by);
+        release(&mut h, (from.0 + by.0, from.1 + by.1));
+        let state = h.state();
+        let scene = Scene::new(&state.model);
+        let mut routes = Routes::new();
+        routes.update(&scene, &MazeRouter::default());
+        let paths = routes.iter();
+        let expected = paths.map(|(i, path)| (scene.wires()[i].id, path.clone()));
+        assert_eq!(state.picture.wires, expected.collect::<Vec<_>>());
+    }
+    assert_eq!(h.state().events.len(), 2);
 }
 
 #[test]

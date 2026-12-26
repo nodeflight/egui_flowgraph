@@ -9,8 +9,7 @@ use egui::CursorIcon;
 
 use crate::geom::{
     Anchor, Connection, Corner, Diagram, Direction, EndpointOf, Guide, Path, Point, PortRefOf,
-    Rect, Route, RouteChange, RouteRequest, Router, Scene, Side, Snapping, Vec2, WireOf,
-    nearest_port,
+    Rect, Route, RouteChange, Router, Routes, Scene, Side, Snapping, Vec2, WireOf, nearest_port,
 };
 use crate::state::{Gesture, WireEnd};
 use crate::{Event, EventOf, Selection};
@@ -23,6 +22,8 @@ const STEPS: f32 = 16.0;
 pub(crate) struct EditContext<'a, D: Diagram> {
     pub(crate) scene: &'a Scene<'a, D>,
     pub(crate) router: &'a dyn Router,
+    /// Routes of the previous frame.
+    pub(crate) routes: &'a Routes<D::WireId>,
     pub(crate) selection: &'a Selection<D::BlockId, D::WireId>,
     /// `None` while the user switches snapping off.
     pub(crate) snapping: Option<Snapping>,
@@ -96,8 +97,9 @@ impl<'a, D: Diagram> EditContext<'a, D> {
             Gesture::Segment {
                 grabbed,
                 wire,
+                corners,
                 segment,
-            } => self.drag_segment(*grabbed, wire, *segment),
+            } => self.drag_segment(*grabbed, wire, corners, *segment),
             Gesture::Connect { from } => self.wiring(from, None),
             Gesture::Reconnect { wire, end } => {
                 let wire = self.scene.wire(wire)?;
@@ -225,8 +227,16 @@ impl<'a, D: Diagram> EditContext<'a, D> {
         after.simplified_routes(self.scene, self.router.stub())
     }
 
-    fn drag_segment(&self, grabbed: Point, id: &D::WireId, segment: usize) -> Option<Edit<D>> {
-        let before = self.scene.path(self.scene.wire(id)?, self.router)?;
+    fn drag_segment(
+        &self,
+        grabbed: Point,
+        id: &D::WireId,
+        corners: &[Point],
+        segment: usize,
+    ) -> Option<Edit<D>> {
+        let wire = self.scene.wire(id)?;
+        let ends = [&wire.source, &wire.target].map(|end| self.scene.anchor(end).ok());
+        let before = Path::through(ends[0]?, ends[1]?, corners, self.router.stub())?;
         let (from, to) = before.segments().nth(segment)?;
         let is_horizontal = from.y == to.y;
         let across = |point: Point| if is_horizontal { point.y } else { point.x };
@@ -282,12 +292,8 @@ impl<'a, D: Diagram> EditContext<'a, D> {
                 Direction::Output => (fixed_port.anchor(), end),
                 Direction::Input => (end, fixed_port.anchor()),
             };
-            let request = RouteRequest {
-                source,
-                target,
-                obstacles: &scene.obstacles(),
-            };
-            request.path(self.router)
+            self.routes
+                .path_between(scene, self.router, source, target, wire)
         };
         let (event, end, cursor) = match (caught, moved) {
             (Some(port), Some((wire, origin))) if port.endpoint() == *origin => {

@@ -424,10 +424,17 @@
 //!
 //! # Replacing the router
 //!
-//! [`SimpleRouter`](geom::SimpleRouter) picks the best of a few shapes per wire. It
-//! does not see other wires, so wires of different outputs can lie on top of each
-//! other, and in a crowded diagram a wire can cross a block. An implementation of
-//! [`Router`](geom::Router) replaces it:
+//! [`MazeRouter`](geom::MazeRouter) leads wires around blocks, and keeps wires of
+//! different outputs apart. Its fields set the distances. When the user finishes a
+//! drag, all automatic wires are routed again, and some that the drag did not touch
+//! can take another way.
+//!
+//! [`SimpleRouter`](geom::SimpleRouter) picks the best of a few shapes per wire and
+//! takes less time. It does not see other wires, so a change affects no other wire,
+//! but wires of different outputs can lie on top of each other, and in a crowded
+//! diagram a wire can cross a block.
+//!
+//! An application can implement [`Router`](geom::Router) itself:
 //!
 //! ```
 //! # use egui_flowgraph::egui;
@@ -459,7 +466,11 @@
 //!
 //! - The router returns corner points and cannot move blocks.
 //! - The result need not be orthogonal: the library inserts the missing corners.
-//! - Wires with bends placed by the user do not reach the router.
+//! - Wires with bends placed by the user do not reach the router. It finds them
+//!   among the other wires in [`RouteRequest::wires`](geom::RouteRequest::wires).
+//! - A router that ignores other wires returns `false` from
+//!   [`Router::depends_on_wires`](geom::Router::depends_on_wires), so that a new
+//!   wire does not route the others again.
 //! - Routes are cached. A router with settings returns a hash of them from
 //!   [`Router::cache_key`](geom::Router::cache_key).
 //!
@@ -471,10 +482,10 @@
 //! egui.
 //!
 //! ```
-//! use egui_flowgraph::geom::{DefaultStyle, Diagram, Scene, SimpleRouter, render_svg};
+//! use egui_flowgraph::geom::{DefaultStyle, Diagram, MazeRouter, Scene, render_svg};
 //!
 //! fn export<D: Diagram>(diagram: &D) -> String {
-//!     render_svg(&Scene::new(diagram), &SimpleRouter::default(), &DefaultStyle)
+//!     render_svg(&Scene::new(diagram), &MazeRouter::default(), &DefaultStyle)
 //! }
 //! ```
 //!

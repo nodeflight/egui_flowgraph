@@ -66,6 +66,27 @@ impl Path {
         (ends && finite && alternate && normals).then_some(path)
     }
 
+    /// Returns the path moved to ports that both took the same step; `None` if
+    /// rounding breaks a property of the type.
+    pub(crate) fn translated(&self, source: Anchor, target: Anchor) -> Option<Self> {
+        // A coordinate shared with a port takes that of the new port, so that
+        // rounding does not bend the end segments.
+        let ends = [
+            (self.source().position, source.position),
+            (self.target().position, target.position),
+        ];
+        let moved = |at: f32, axis: fn(Point) -> f32| {
+            let same = ends.iter().find(|(old, _)| axis(*old) == at);
+            same.map_or_else(
+                || at + (axis(source.position) - axis(ends[0].0)),
+                |(_, new)| axis(*new),
+            )
+        };
+        let points = self.points.iter();
+        let points = points.map(|p| Point::new(moved(p.x, |p| p.x), moved(p.y, |p| p.y)));
+        Self::checked(source, target, points.collect())
+    }
+
     /// Returns all points, from the output to the input.
     pub fn points(&self) -> &[Point] {
         &self.points

@@ -225,6 +225,7 @@ impl<D: Diagram> Interaction<'_, D> {
         EditContext {
             scene: self.scene,
             router: self.router,
+            routes: &self.state.session.routes,
             selection: &self.state.selection,
             snapping: (!keys.free).then_some(snapping),
             pointer: transform.to_canvas(position),
@@ -292,9 +293,13 @@ impl<D: Diagram> Interaction<'_, D> {
             Some(Hit::Port(port)) => port_gesture(self.scene, &before, port),
             Some(hit @ Hit::Wire { wire, segment }) => {
                 self.select_for_drag(hit, keys);
+                let mut wires = self.scene.wires().iter();
+                let index = wires.position(|other| other.id == *wire)?;
+                let path = self.state.session.routes.path(index)?;
                 Gesture::Segment {
                     grabbed,
                     wire: wire.clone(),
+                    corners: path.corners().to_vec(),
                     segment: *segment,
                 }
             }

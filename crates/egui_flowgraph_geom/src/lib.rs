@@ -16,8 +16,9 @@
 //! - A [`Wire`] connects an output to an input. Each [`Endpoint`] names both
 //!   block and port. The [`Route`] is automatic or holds the corner points
 //!   that the user placed.
-//! - A [`Router`] places the corners of automatic wires. [`SimpleRouter`] is the
-//!   built-in implementation, and an application can replace it. Routing only
+//! - A [`Router`] places the corners of automatic wires. [`MazeRouter`] searches
+//!   a way around blocks and beside other wires. [`SimpleRouter`] picks one of a few
+//!   shapes and ignores other wires. An application can add its own. Routing only
 //!   reads blocks and never moves them.
 //! - A [`Path`] is the resolved geometry of a wire. [`Routes`] caches the paths
 //!   of all wires between frames, and [`Trunks`] finds the sections that wires
@@ -127,6 +128,7 @@
 
 mod hit;
 mod junctions;
+mod maze;
 mod model;
 mod orientation;
 mod path;
@@ -142,6 +144,7 @@ mod testing;
 
 pub use hit::{Enclosed, Hit, HitOf, bounds, enclosed, hit_test, nearest_port};
 pub use junctions::{Junction, Stroke, Trunks};
+pub use maze::MazeRouter;
 pub use model::{
     Bends, Block, BlockOf, DEFAULT_MIN_SIZE, Diagram, Direction, Endpoint, EndpointOf, Port,
     PortNames, PortRefOf, Route, Wire, WireOf,

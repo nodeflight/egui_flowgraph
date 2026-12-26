@@ -19,6 +19,27 @@ pub struct RouteRequest<'a> {
     /// Rectangles of all blocks, including the two that the wire connects.
     /// All coordinates are finite.
     pub obstacles: &'a [Rect],
+    /// Wires that have a path already, in no particular order. They include the
+    /// wires with bends placed by the user, and never the wire to route. Empty for
+    /// a router that does not [depend on them](Router::depends_on_wires).
+    ///
+    /// A wire comes from the same output if its [`Path::source`] equals
+    /// [`source`](RouteRequest::source).
+    pub wires: &'a [Path],
+    /// Ports of the wires that get their path later, with the ports of this wire
+    /// among them if they have several. Empty for a router that does not depend on
+    /// other wires.
+    ///
+    /// A router that keeps clear of the space in front of these ports leaves room
+    /// for the later wires.
+    pub pending: &'a [Anchor],
+    /// During a drag, the path of the wire in the previous frame, when its ports can
+    /// have been at other positions. `None` at all other times, and for a wire that
+    /// had bends placed by the user.
+    ///
+    /// A router that stays close to it while no other path is much better keeps the
+    /// wire from jumping.
+    pub previous: Option<&'a Path>,
 }
 
 impl RouteRequest<'_> {
@@ -65,6 +86,15 @@ pub trait Router {
     /// [`cache_key`](Router::cache_key) covers: routes are cached until the
     /// request, the key or [`stub`](Router::stub) changes.
     fn route(&self, request: &RouteRequest<'_>) -> Vec<Point>;
+
+    /// Returns whether the result depends on [`RouteRequest::wires`].
+    ///
+    /// If it does, a change of one wire routes all wires of a diagram again, except
+    /// during a drag. A router that ignores other wires returns `false` to avoid
+    /// this.
+    fn depends_on_wires(&self) -> bool {
+        true
+    }
 
     /// Returns the length of the straight piece at each port.
     ///
@@ -118,6 +148,10 @@ impl Router for SimpleRouter {
         }
     }
 
+    fn depends_on_wires(&self) -> bool {
+        false
+    }
+
     fn stub(&self) -> f32 {
         self.stub
     }
@@ -129,6 +163,9 @@ pub(crate) fn direct(source: Anchor, target: Anchor, stub: f32) -> Vec<Point> {
         source,
         target,
         obstacles: &[],
+        wires: &[],
+        pending: &[],
+        previous: None,
     };
     best_shape(&request, stub)
 }
@@ -371,7 +408,7 @@ impl<'a> Search<'a> {
 }
 
 /// Shortens the stub where the ports are too close for two full ones.
-fn fitting_stub(source: Anchor, target: Anchor, stub: f32) -> f32 {
+pub(crate) fn fitting_stub(source: Anchor, target: Anchor, stub: f32) -> f32 {
     let ahead = |from: Anchor, to: Anchor| {
         let (n, d) = (from.normal(), to.position - from.position);
         n.x * d.x + n.y * d.y
@@ -410,6 +447,9 @@ mod tests {
             source,
             target,
             obstacles,
+            wires: &[],
+            pending: &[],
+            previous: None,
         };
         let router = SimpleRouter::default();
         let path = request.path(&router).unwrap();
@@ -597,6 +637,9 @@ mod tests {
                 source: anchor(value, 0.0, Side::Right),
                 target: anchor(-value, value, Side::Left),
                 obstacles: &[rect(-value, -value, value, value)],
+                wires: &[],
+                pending: &[],
+                previous: None,
             };
             let _ = request.path(&SimpleRouter::default());
         }
@@ -614,6 +657,9 @@ mod tests {
             source: anchor(0.0, 0.0, Side::Right),
             target: anchor(100.0, 0.0, Side::Top),
             obstacles: &[],
+            wires: &[],
+            pending: &[],
+            previous: None,
         };
         let path = request.path(&Careless).unwrap();
         assert_path(&path, request.source, request.target);

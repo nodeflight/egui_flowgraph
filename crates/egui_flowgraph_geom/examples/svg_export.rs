@@ -170,7 +170,7 @@ impl SvgStyle<Loop> for Style {
 
 fn main() -> std::io::Result<()> {
     let diagram = Loop::new();
-    let svg = render_svg(&Scene::new(&diagram), &SimpleRouter::default(), &Style);
+    let svg = render_svg(&Scene::new(&diagram), &MazeRouter::default(), &Style);
     match std::env::args_os().nth(1) {
         Some(path) => std::fs::write(path, svg),
         None => {

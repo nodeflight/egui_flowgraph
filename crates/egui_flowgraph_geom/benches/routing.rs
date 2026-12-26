@@ -106,14 +106,17 @@ fn time(name: &str, runs: usize, mut run: impl FnMut()) {
 }
 
 fn main() {
-    println!("Blocks with room for wires:");
-    measure(Model::new(Vec2::new(180.0, 110.0)));
-    println!("Blocks too close for many wires:");
-    measure(Model::new(Vec2::new(110.0, 80.0)));
+    let (simple, maze) = (SimpleRouter::default(), MazeRouter::default());
+    let routers: [(_, &dyn Router); 2] = [("SimpleRouter", &simple), ("MazeRouter", &maze)];
+    for (name, router) in routers {
+        println!("{name}, blocks with room for wires:");
+        measure(Model::new(Vec2::new(180.0, 110.0)), router);
+        println!("{name}, blocks too close for many wires:");
+        measure(Model::new(Vec2::new(110.0, 80.0)), router);
+    }
 }
 
-fn measure(mut model: Model) {
-    let router = SimpleRouter::default();
+fn measure(mut model: Model, router: &dyn Router) {
     let mut routes = Routes::new();
 
     time("scene", 200, || {
@@ -122,14 +125,15 @@ fn measure(mut model: Model) {
     let scene = Scene::new(&model);
     time("full routing", 200, || {
         routes.clear();
-        assert_eq!(routes.update(&scene, &router), WIRES);
+        assert_eq!(routes.update(&scene, router), WIRES);
     });
     time("unchanged frame", 200, || {
-        assert_eq!(routes.update(&scene, &router), 0);
+        assert_eq!(routes.update(&scene, router), 0);
     });
     time("junctions", 200, || {
         black_box(Trunks::new(&scene, &routes));
     });
+    let overlaps = overlaps(&routes);
     let crossed = |rect: &Rect| {
         let inside = |(a, b): (Point, Point)| Rect::from_corners(a, b).overlaps(rect);
         routes
@@ -145,11 +149,33 @@ fn measure(mut model: Model) {
     time("drag step", steps, || {
         let rect = &mut model.rects[5 * COLUMNS + 1];
         *rect = Rect::from_min_size(rect.min() + Vec2::new(10.0, 0.0), rect.size());
-        rerouted += routes.update_during_drag(&Scene::new(&model), &router);
+        rerouted += routes.update_during_drag(&Scene::new(&model), router);
     });
     println!(
         "wires rerouted per drag step: {:.1} of {WIRES}",
         rerouted as f64 / steps as f64
     );
     println!("blocks crossed by wires: {crossings}");
+    println!("pairs of wires on top of each other: {overlaps}");
+}
+
+/// Counts pairs of wires without a common port that share a section.
+fn overlaps(routes: &Routes<usize>) -> usize {
+    let paths: Vec<&Path> = routes.iter().map(|(_, path)| path).collect();
+    let share = |a: &Path, b: &Path| {
+        a.segments().any(|(p, q)| {
+            let a = Rect::from_corners(p, q);
+            b.segments().any(|(p, q)| {
+                let b = Rect::from_corners(p, q);
+                let width = a.max().x.min(b.max().x) - a.min().x.max(b.min().x);
+                let height = a.max().y.min(b.max().y) - a.min().y.max(b.min().y);
+                (width == 0.0 && height > 0.0) || (height == 0.0 && width > 0.0)
+            })
+        })
+    };
+    let pairs = paths.iter().enumerate();
+    pairs
+        .flat_map(|(i, a)| paths[..i].iter().map(move |b| (*a, *b)))
+        .filter(|(a, b)| a.source() != b.source() && a.target() != b.target() && share(a, b))
+        .count()
 }

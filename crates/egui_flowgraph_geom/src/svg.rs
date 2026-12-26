@@ -114,7 +114,7 @@ impl Default for WireStyle {
 /// ```
 /// # use egui_flowgraph_geom::*;
 /// fn export<D: Diagram>(diagram: &D) -> String {
-///     render_svg(&Scene::new(diagram), &SimpleRouter::default(), &DefaultStyle)
+///     render_svg(&Scene::new(diagram), &MazeRouter::default(), &DefaultStyle)
 /// }
 /// ```
 pub fn render_svg<D: Diagram>(

@@ -89,9 +89,8 @@ pub(crate) enum Drag<B, P, W> {
 
 /// Drag that changes the diagram.
 ///
-/// Holds where the drag started, and nothing of the diagram: positions come from
-/// the listing of each frame, so the application can change the diagram
-/// meanwhile.
+/// Holds where the drag started. The positions of blocks and ports come from the
+/// listing of each frame, so the application can change the diagram meanwhile.
 #[derive(Debug, Clone)]
 pub(crate) enum Gesture<B, P, W> {
     /// Moves the selected blocks.
@@ -109,6 +108,9 @@ pub(crate) enum Gesture<B, P, W> {
     Segment {
         grabbed: Point,
         wire: W,
+        /// Corners of the wire from before the drag. The routes of the drag no
+        /// longer contain them.
+        corners: Vec<Point>,
         /// Index of the segment in the path from before the drag.
         segment: usize,
     },
