@@ -1,24 +1,174 @@
 # egui_flowgraph
 
-Block diagram editor widget for [egui](https://github.com/emilk/egui): blocks
-with an orientation, typed ports on any side, and orthogonal wires with bends
-that the user can move. The application owns the model; the widget reads it
-through a trait and returns events.
+Block diagram editor widget for [egui](https://github.com/emilk/egui), in the
+manner of signal-flow and control diagrams: blocks that face in any of four
+directions, typed ports on every side, and orthogonal wires whose bends the user
+can move.
 
-Status: in development. The API changes without notice before the first release.
+![Control loop with a feedback path in the dark theme][dark]
 
-The example `control_loop` shows a control loop with a feedback path:
+![The same diagram in the light theme][light]
+
+## Features
+
+- **Editing:** move, resize, rotate, flip, connect, reconnect and delete, with a
+  preview during the drag and one event per action, which suits undo.
+- **Wires:** automatic orthogonal routes, segments that the user drags into
+  place, and junction dots where wires from one output separate.
+- **Typed ports:** the application decides which ports connect. The widget marks
+  the allowed targets while the user draws a wire.
+- **Snapping** to the edges and centres of other blocks, and to a grid.
+- **View:** pan, zoom about the pointer, fit, and an optional panel with buttons
+  whose text or icons the application replaces.
+- **Custom drawing:** block symbols, wire styles, and decorations on wires.
+  Colours follow the light and dark theme of egui.
+- **Replaceable router:** one trait method returns the corners of a wire.
+- **SVG export** without a window, from a geometry crate that does not depend on
+  egui.
+- **Accessibility:** screen readers and UI tests find blocks and ports by name.
+- **Storage:** optional `serde` support for the view, the selection and the
+  geometry types.
+
+With 150 blocks and 250 wires, a frame takes about 1 ms of CPU time on an AMD
+Ryzen 7 5800X, and about 2.6 ms while the zoom changes
+(`cargo bench -p egui_flowgraph`).
+
+## Who does what
+
+| The application | The widget |
+| - | - |
+| Owns blocks and wires, and lists them in every frame | Draws them and keeps no copy |
+| Decides which ports connect | Marks allowed ports and refuses the others |
+| Applies events to its model, with undo if it has any | Reports each action of the user as one event |
+| Owns the view state and may store it | Pans, zooms, selects and routes wires |
+| Paints symbols and decorations, or uses the defaults | Provides painters with zoom and theme applied |
+
+## Example
+
+A complete program with blocks that the user moves, connects and deletes:
+
+```rust,no_run
+use eframe::egui;
+use egui_flowgraph::geom::*;
+use egui_flowgraph::{Event, Flowgraph, FlowgraphState};
+
+struct Model {
+    blocks: Vec<(&'static str, Point)>,
+    /// Source and target block, which also identify the wire.
+    links: Vec<(usize, usize)>,
+}
+
+impl Diagram for Model {
+    type BlockId = usize;
+    type PortId = &'static str;
+    type WireId = (usize, usize);
+    type PortType = ();
+
+    fn blocks(&self) -> impl Iterator<Item = BlockOf<'_, Self>> {
+        self.blocks.iter().enumerate().map(|(id, &(name, corner))| {
+            let rect = Rect::from_min_size(corner, Vec2::new(80.0, 40.0));
+            let ports = [Port::input("in", "in", 0.5, ()), Port::output("out", "out", 0.5, ())];
+            Block::new(id, name, rect, Orientation::Right, ports)
+        })
+    }
+
+    fn wires(&self) -> impl Iterator<Item = WireOf<'_, Self>> {
+        self.links.iter().map(|&(from, to)| {
+            let (source, target) = (Endpoint::new(from, "out"), Endpoint::new(to, "in"));
+            Wire::new((from, to), source, target, Route::Automatic)
+        })
+    }
+
+    /// Allows one wire per input.
+    fn can_connect(
+        &self,
+        _source: PortRefOf<'_, Self>,
+        target: PortRefOf<'_, Self>,
+        _replaced: Option<&Self::WireId>,
+    ) -> bool {
+        self.links.iter().all(|&(_, to)| to != target.block.id)
+    }
+
+    /// Gives all blocks a fixed size.
+    fn min_size(&self, _block: &BlockOf<'_, Self>) -> Option<Vec2> {
+        None
+    }
+}
+
+struct App {
+    model: Model,
+    state: FlowgraphState<usize, &'static str, (usize, usize)>,
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let output = Flowgraph::new(&self.model, &mut self.state).show(ui);
+        let Model { blocks, links } = &mut self.model;
+        for event in output.events {
+            match event {
+                Event::Move { blocks: moved, offset, .. } => {
+                    for id in moved {
+                        blocks[id].1 = blocks[id].1 + offset;
+                    }
+                }
+                Event::Connect { source, target } => links.push((source.block, target.block)),
+                Event::Disconnect { wire } => links.retain(|link| *link != wire),
+                Event::Delete { wires, .. } => links.retain(|link| !wires.contains(link)),
+                // Ignored actions leave the diagram as it was.
+                _ => {}
+            }
+        }
+    }
+}
+
+fn main() -> eframe::Result {
+    let model = Model {
+        blocks: vec![
+            ("Source", Point::new(0.0, 0.0)),
+            ("Filter", Point::new(140.0, 60.0)),
+            ("Sink", Point::new(280.0, 0.0)),
+        ],
+        links: vec![(0, 1)],
+    };
+    let app = App { model, state: FlowgraphState::default() };
+    eframe::run_native("Blocks", Default::default(), Box::new(|_| Ok(Box::new(app))))
+}
+```
+
+The [API documentation](https://docs.rs/egui_flowgraph) continues with a guide to
+all events, custom drawing, the view controls and the router.
+
+The screenshots show the example `control_loop`, which has custom symbols, undo
+and redo, and a context menu. In a clone of the repository:
 
 ```sh
 cargo run -p egui_flowgraph --example control_loop
 ```
 
+## Limits
+
+- The built-in router picks the best of a few shapes per wire. It does not see
+  other wires, so wires from different outputs can lie on top of each other.
+- It does not search a maze: in a crowded diagram, a wire can cross a block. The
+  user can move its segments, or the application replaces the router.
+- Wires have no labels of their own; decorations can paint text.
+- Copy and paste, alignment and distribution of blocks are not included.
+- Tests run on Linux. Touch input, macOS and Windows are not tested.
+
+## Versions
+
+| `egui_flowgraph` | egui | Rust |
+| - | - | - |
+| 0.1 | 0.38 | 1.95 or later |
+
 | Crate | Contents |
 | - | - |
 | `egui_flowgraph` | egui widget: drawing, interaction, events |
-| `egui_flowgraph_geom` | Model traits and geometry, without a dependency on egui |
+| `egui_flowgraph_geom` | Model trait, geometry, routing and SVG export, without a dependency on egui |
 
-`egui_flowgraph` 0.1 requires egui 0.38 and Rust 1.95 or later.
+Status: in development, before the first release. The API can change in every 0.x
+version; `CHANGELOG.md` lists the changes. `CONTRIBUTING.md` describes how to
+build and test.
 
 ## Licence
 
@@ -28,3 +178,6 @@ license (`LICENSE-MIT`), at the user's option.
 Unless explicitly stated otherwise, any contribution intentionally submitted
 for inclusion in this work, as defined in the Apache-2.0 license, is dual
 licensed as above, without any additional terms or conditions.
+
+[dark]: https://github.com/nodeflight/egui_flowgraph/raw/main/crates/egui_flowgraph/tests/snapshots/control_loop_dark.png
+[light]: https://github.com/nodeflight/egui_flowgraph/raw/main/crates/egui_flowgraph/tests/snapshots/control_loop_light.png

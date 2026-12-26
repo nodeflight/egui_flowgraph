@@ -503,3 +503,8 @@ pub use event::{Action, Event, EventOf};
 pub use state::{FlowgraphState, Selection};
 pub use view::{Transform, View, Viewport};
 pub use widget::{Flowgraph, FlowgraphResponse};
+
+/// Compiles the code of the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
