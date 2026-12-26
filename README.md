@@ -45,7 +45,8 @@ Ryzen 7 5800X, and about 2.6 ms while the zoom changes
 
 ## Example
 
-A complete program with blocks that the user moves, connects and deletes:
+A complete program in which the user moves blocks, and connects and deletes
+wires:
 
 ```rust,no_run
 use eframe::egui;
