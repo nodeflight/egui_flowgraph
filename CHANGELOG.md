@@ -7,30 +7,34 @@ which share one version number. The format follows
 
 ## [Unreleased]
 
+Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
+
 ### Added
 
-- `egui_flowgraph_geom`: model trait `Diagram`, port geometry for blocks in
-  four orientations, and lookup of blocks and ports by id through `Scene`.
-- `egui_flowgraph_geom`: replaceable `Router` with the built-in
-  `SimpleRouter`, manual bends and segment dragging through `Path`, and the
-  route cache `Routes`.
-- `egui_flowgraph_geom`: junctions of wires from the same output, hit testing,
-  marquee selection, snapping to blocks, grid and the start of the drag, and SVG
-  export.
-- `egui_flowgraph_geom`: diagram bounds, points along a path, and rerouting when
-  the application replaces the router.
-- `egui_flowgraph`: widget `Flowgraph` with pan, zoom, selection, marquee, and
-  events for selection, double-click and context menu.
-- `egui_flowgraph`: editing with preview and one event per action: move, resize,
-  rotate, flip, delete, connect, reconnect, disconnect, and routes placed by the
-  user. `Action` gives menus and toolbars the events of the keys.
-- `egui_flowgraph`: `Appearance` for custom block symbols, wire styles and wire
-  decorations.
-- `egui_flowgraph_geom`: preview of edits through `Scene::set_rect`,
-  `Scene::set_route` and `Scene::take_wire`; `nearest_port`; smallest block
-  sizes through `Diagram::min_size`.
-- Feature `serde` in both crates, for the view state and for the types that an
-  application stores with its model.
-- `egui_flowgraph`: buttons for zoom and fit, as a panel over the canvas
-  (`ViewPanel`) or in a toolbar of the application (`ViewControls`), with
-  replaceable contents (`ViewButtons`).
+`egui_flowgraph`, the widget for egui:
+
+- Widget `Flowgraph` with pan, zoom, selection and marquee, which shows any
+  diagram that implements `Diagram`.
+- Editing with a preview and one `Event` per action: move, resize, rotate, flip,
+  delete, connect, reconnect, disconnect, and routes placed by the user. `Action`
+  gives menus and toolbars the events of the keys.
+- Events for double-click and context menu.
+- Trait `Appearance` for block symbols, wire styles and wire decorations.
+- Buttons for zoom and fit, as a panel over the canvas (`ViewPanel`) or in a
+  toolbar of the application (`ViewControls`), with replaceable contents
+  (`ViewButtons`).
+- Names of blocks, ports and buttons for screen readers.
+- Feature `serde` for the view, the selection and the settings of the panel.
+
+`egui_flowgraph_geom`, the geometry without a dependency on egui:
+
+- Trait `Diagram`, blocks in four orientations with ports on every side, and
+  lookup by id through `Scene`.
+- Trait `Router` with the implementation `SimpleRouter`, bends placed by the user,
+  and the route cache `Routes`.
+- Junctions of wires from the same output, hit testing, marquee selection, and
+  snapping to blocks and grid.
+- Preview of edits through `Scene::set_rect`, `Scene::set_route` and
+  `Scene::take_wire`.
+- SVG export through `render_svg`, with symbols and wire styles from `SvgStyle`.
+- Feature `serde` for the types that an application stores with its model.
