@@ -24,6 +24,9 @@
 //! - [`hit_test`] returns the item at a point, and [`enclosed`] the items inside
 //!   a rectangle. [`bounds`] returns the rectangle around the diagram.
 //! - [`Snapping`] aligns dragged rectangles with other blocks and a grid.
+//! - [`Scene::set_rect`], [`Scene::set_route`] and [`Scene::take_wire`] change
+//!   the listing of one frame, to preview an edit before the application applies
+//!   it.
 //! - [`render_svg`] exports the diagram, with an [`SvgStyle`] for symbols and
 //!   wire styles of the application.
 //! - [`Diagram::can_connect`] decides which ports connect.

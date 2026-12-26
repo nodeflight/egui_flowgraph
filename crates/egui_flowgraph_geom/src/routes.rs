@@ -164,12 +164,7 @@ impl<W: Clone + Eq + Hash> Routes<W> {
         D: Diagram<WireId = W>,
     {
         let stub = router.stub();
-        let obstacles: Vec<Rect> = scene
-            .blocks()
-            .iter()
-            .map(|block| block.rect)
-            .filter(Rect::is_finite)
-            .collect();
+        let obstacles = scene.obstacles();
 
         let key = RouterKey {
             cache_key: router.cache_key(),
@@ -198,30 +193,13 @@ impl<W: Clone + Eq + Hash> Routes<W> {
                 {
                     return old;
                 }
-                let path = match &inputs {
-                    Inputs::Unroutable => None,
-                    Inputs::Automatic { source, target } => {
-                        routed += 1;
-                        let request = RouteRequest {
-                            source: *source,
-                            target: *target,
-                            obstacles: &obstacles,
-                        };
-                        request.path(router)
-                    }
-                    Inputs::Manual {
-                        source,
-                        target,
-                        bends,
-                    } => {
-                        routed += 1;
-                        Path::through(*source, *target, bends, stub)
-                    }
-                };
+                if inputs != Inputs::Unroutable {
+                    routed += 1;
+                }
                 Routed {
                     id: wire.id.clone(),
+                    path: inputs.path(&obstacles, router),
                     inputs,
-                    path,
                 }
             })
             .collect();
@@ -294,6 +272,35 @@ impl Inputs {
                 }
             }
         }
+    }
+
+    fn path(&self, obstacles: &[Rect], router: &dyn Router) -> Option<Path> {
+        match self {
+            Inputs::Unroutable => None,
+            Inputs::Automatic { source, target } => {
+                let request = RouteRequest {
+                    source: *source,
+                    target: *target,
+                    obstacles,
+                };
+                request.path(router)
+            }
+            Inputs::Manual {
+                source,
+                target,
+                bends,
+            } => Path::through(*source, *target, bends, router.stub()),
+        }
+    }
+}
+
+impl<D: Diagram> Scene<'_, D> {
+    /// Returns the path of one wire, which equals the path that
+    /// [`Routes::update`] gives it; `None` if the wire has no geometry.
+    ///
+    /// [`Routes`] is faster for all wires of a diagram.
+    pub fn path(&self, wire: &WireOf<'_, D>, router: &dyn Router) -> Option<Path> {
+        Inputs::new(self, wire).path(&self.obstacles(), router)
     }
 }
 
@@ -401,6 +408,35 @@ mod tests {
 
         assert_eq!(update(&mut routes, &diagram), 5);
         assert_eq!(update(&mut routes, &diagram), 0);
+        assert_eq!(paths(&routes), fresh(&diagram));
+    }
+
+    #[test]
+    fn single_path_equals_the_cached_one() {
+        let mut rng = Rng::new(11);
+        let mut diagram = TestDiagram::random(&mut rng, 20, 35);
+        diagram.wires[4].bends = vec![rng.point(60)];
+        diagram.wire(0, 99);
+        let scene = Scene::new(&diagram);
+        let router = SimpleRouter::default();
+        let single = scene.wires().iter().map(|wire| scene.path(wire, &router));
+        assert_eq!(single.collect::<Vec<_>>(), fresh(&diagram));
+    }
+
+    #[test]
+    fn preview_equals_the_changed_diagram() {
+        let mut diagram = chain(4);
+        let bends = points(&[(60.0, 10.0), (60.0, 50.0), (90.0, 50.0), (90.0, 10.0)]);
+        let step = Vec2::new(10.0, 30.0);
+        let mut scene = Scene::new(&diagram);
+        let rect = scene.block(&2).unwrap().rect.translated(step);
+        assert!(scene.set_rect(&2, rect));
+        assert!(scene.set_route(&0, Route::from_bends(bends.clone())));
+        let mut routes = Routes::new();
+        routes.update(&scene, &SimpleRouter::default());
+
+        diagram.move_block(2, step);
+        diagram.wires[0].bends = bends;
         assert_eq!(paths(&routes), fresh(&diagram));
     }
 

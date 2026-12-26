@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::fmt;
 
 use crate::{
-    Block, BlockOf, Diagram, Direction, Endpoint, EndpointOf, Point, Port, PortRefOf, Side, Vec2,
-    WireOf,
+    Block, BlockOf, Diagram, Direction, Endpoint, EndpointOf, Point, Port, PortRefOf, Rect, Route,
+    Side, Vec2, WireOf,
 };
 
 /// Position of a port on the canvas.
@@ -102,7 +102,11 @@ where
 /// - [`wires`](Scene::wires) returns every wire as listed. A wire that names a
 ///   missing block or port gives an [`EndpointError`] from
 ///   [`anchor`](Scene::anchor), and has no geometry.
-/// - Lookup returns the first of several blocks or ports with the same id.
+/// - Lookup returns the first of several blocks, ports or wires with the same
+///   id.
+///
+/// The methods that change the scene serve the preview of an edit. They change
+/// this listing only, and never the diagram.
 pub struct Scene<'a, D: Diagram> {
     diagram: &'a D,
     blocks: Vec<BlockOf<'a, D>>,
@@ -144,6 +148,41 @@ impl<'a, D: Diagram> Scene<'a, D> {
     /// Returns the block with the id `id`; `None` if the diagram has none.
     pub fn block(&self, id: &D::BlockId) -> Option<&BlockOf<'a, D>> {
         self.index.get(id).map(|&i| &self.blocks[i])
+    }
+
+    /// Returns the wire with the id `id`; `None` if the scene has none.
+    ///
+    /// Searches the list, unlike [`block`](Scene::block).
+    pub fn wire(&self, id: &D::WireId) -> Option<&WireOf<'a, D>> {
+        self.wires.iter().find(|wire| wire.id == *id)
+    }
+
+    /// Returns the rectangles of all blocks with finite coordinates, for a
+    /// [`RouteRequest`](crate::RouteRequest).
+    pub fn obstacles(&self) -> Vec<Rect> {
+        let rects = self.blocks.iter().map(|block| block.rect);
+        rects.filter(Rect::is_finite).collect()
+    }
+
+    /// Replaces the rectangle of a block in this scene, and returns whether the
+    /// block exists.
+    pub fn set_rect(&mut self, id: &D::BlockId, rect: Rect) -> bool {
+        let block = self.index.get(id).map(|&i| &mut self.blocks[i]);
+        block.map(|block| block.rect = rect).is_some()
+    }
+
+    /// Replaces the route of a wire in this scene, and returns whether the wire
+    /// exists.
+    pub fn set_route(&mut self, id: &D::WireId, route: Route<'a>) -> bool {
+        let wire = self.wires.iter_mut().find(|wire| wire.id == *id);
+        wire.map(|wire| wire.route = route).is_some()
+    }
+
+    /// Removes a wire from this scene and returns it; `None` if the scene has
+    /// none with the id.
+    pub fn take_wire(&mut self, id: &D::WireId) -> Option<WireOf<'a, D>> {
+        let index = self.wires.iter().position(|wire| wire.id == *id)?;
+        Some(self.wires.remove(index))
     }
 
     /// Returns the port that `endpoint` names.
@@ -325,6 +364,29 @@ mod tests {
         let found = scene.block(&"gain").unwrap();
         assert_eq!(found.name, "gain");
         assert_eq!(found.rect, scene.blocks()[0].rect);
+    }
+
+    #[test]
+    fn changes_stay_in_the_scene() {
+        let model = model();
+        let mut scene = Scene::new(&model);
+        let rect = Rect::from_min_size(Point::new(5.0, 5.0), Vec2::new(10.0, 10.0));
+        assert!(scene.set_rect(&"sum", rect));
+        assert!(!scene.set_rect(&"motor", rect));
+        assert_eq!(scene.block(&"sum").unwrap().rect, rect);
+        let input = scene.anchor(&end("sum", "in")).unwrap();
+        assert_eq!(input.position, Point::new(5.0, 10.0));
+
+        let route = Route::from_bends(vec![Point::new(1.0, 2.0)]);
+        assert!(scene.set_route(&1, route.clone()));
+        assert!(!scene.set_route(&9, route.clone()));
+        assert_eq!(scene.take_wire(&1).unwrap().route, route);
+        assert!(scene.take_wire(&1).is_none());
+        assert!(scene.wire(&1).is_none());
+
+        let fresh = Scene::new(&model);
+        assert_ne!(fresh.block(&"sum").unwrap().rect, rect);
+        assert_eq!(fresh.wire(&1).unwrap().route, Route::Automatic);
     }
 
     #[test]

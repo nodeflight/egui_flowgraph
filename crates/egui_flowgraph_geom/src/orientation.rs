@@ -82,8 +82,9 @@ impl Orientation {
 
     /// Returns the next orientation in the cycle right, down, left, up.
     ///
-    /// Each step swaps horizontal and vertical. The application swaps the
-    /// width and height of the block rectangle to keep its proportions.
+    /// Each step swaps horizontal and vertical. The application applies
+    /// [`Rect::rotated`](crate::Rect::rotated) to the block rectangle to keep
+    /// its proportions.
     pub const fn rotated(self) -> Self {
         match self {
             Orientation::Right => Orientation::Down,

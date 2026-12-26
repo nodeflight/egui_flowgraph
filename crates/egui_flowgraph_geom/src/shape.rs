@@ -58,6 +58,14 @@ impl Sub for Point {
     }
 }
 
+impl Add for Vec2 {
+    type Output = Vec2;
+
+    fn add(self, rhs: Vec2) -> Vec2 {
+        Vec2::new(self.x + rhs.x, self.y + rhs.y)
+    }
+}
+
 impl Mul<f32> for Vec2 {
     type Output = Vec2;
 
@@ -207,6 +215,45 @@ impl Rect {
         Self::from_corners(self.min + margin * -1.0, self.max + margin)
     }
 
+    /// Returns the rectangle moved by `offset`.
+    pub fn translated(&self, offset: Vec2) -> Self {
+        Self::from_corners(self.min + offset, self.max + offset)
+    }
+
+    /// Returns the rectangle with width and height swapped about its centre, as
+    /// a block has it after [`Orientation::rotated`](crate::Orientation::rotated).
+    pub fn rotated(&self) -> Self {
+        let (center, size) = (self.center(), self.size());
+        let half = Vec2::new(size.y, size.x) * 0.5;
+        Self::from_corners(center + half * -1.0, center + half)
+    }
+
+    /// Returns the rectangle with `corner` moved to `position`.
+    ///
+    /// The opposite corner stays. `corner` keeps at least the distance `min`
+    /// from it and never passes to its other side.
+    pub fn resized(&self, corner: Corner, position: Point, min: Vec2) -> Self {
+        let fixed = self.corner(corner.opposite());
+        let (right, down) = match corner {
+            Corner::TopLeft => (false, false),
+            Corner::TopRight => (true, false),
+            Corner::BottomLeft => (false, true),
+            Corner::BottomRight => (true, true),
+        };
+        let limited = |position: f32, fixed: f32, min: f32, grows: bool| {
+            if grows {
+                position.max(fixed + min)
+            } else {
+                position.min(fixed - min)
+            }
+        };
+        let moved = Point::new(
+            limited(position.x, fixed.x, min.x, right),
+            limited(position.y, fixed.y, min.y, down),
+        );
+        Self::from_corners(fixed, moved)
+    }
+
     pub(crate) const fn is_finite(&self) -> bool {
         self.min.is_finite() && self.max.is_finite()
     }
@@ -269,6 +316,31 @@ mod tests {
         assert!(!rect.overlaps(&beside(5.0)));
         assert!(rect.overlaps(&beside(49.0)));
         assert!(rect.overlaps(&beside(6.0)));
+    }
+
+    #[test]
+    fn rotation_swaps_the_size_about_the_centre() {
+        let rect = Rect::from_min_size(Point::new(10.0, 20.0), Vec2::new(45.0, 80.0));
+        let rotated = rect.rotated();
+        assert_eq!(rotated.size(), Vec2::new(80.0, 45.0));
+        assert_eq!(rotated.center(), rect.center());
+        assert_eq!(rotated.rotated(), rect);
+    }
+
+    #[test]
+    fn resize_keeps_the_opposite_corner_and_the_minimum() {
+        let rect = Rect::from_min_size(Point::new(10.0, 20.0), Vec2::new(40.0, 80.0));
+        let min = Vec2::new(15.0, 25.0);
+        for corner in Corner::ALL {
+            let fixed = rect.corner(corner.opposite());
+            let outwards = rect.corner(corner) - fixed;
+            let grown = rect.resized(corner, fixed + outwards * 2.0, min);
+            assert_eq!(grown.corner(corner.opposite()), fixed);
+            assert_eq!(grown.size(), Vec2::new(80.0, 160.0));
+            let inverted = rect.resized(corner, fixed + outwards * -1.0, min);
+            assert_eq!(inverted.corner(corner.opposite()), fixed);
+            assert_eq!(inverted.size(), min);
+        }
     }
 
     #[test]
