@@ -5,9 +5,7 @@ with an orientation, typed ports on any side, and orthogonal wires with bends
 that the user can move. The application owns the model; the widget reads it
 through a trait and returns events.
 
-Status: in development. The widget shows diagrams and selects items; editing by
-mouse is not implemented yet. The API changes without notice before the first
-release.
+Status: in development. The API changes without notice before the first release.
 
 The example `control_loop` shows a control loop with a feedback path:
 
