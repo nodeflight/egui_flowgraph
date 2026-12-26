@@ -1,12 +1,12 @@
 //! Painting of grid, blocks, wires and marquee.
 
-use egui::{Align2, Color32, Mesh, Painter, Pos2, Shape, Stroke, StrokeKind, Visuals, pos2, vec2};
+use egui::{Color32, Mesh, Painter, Pos2, Shape, Stroke, StrokeKind, Visuals, pos2, vec2};
 
-use crate::appearance::{accent, ink, paint_text, valid_font_size};
+use crate::appearance::{PortName, accent, ink, paint_text, valid_font_size};
 use crate::edit::{LooseEnd, Wiring};
 use crate::geom::{
-    Anchor, BlockOf, Corner, Diagram, Endpoint, EndpointOf, Guide, Junction, Path, Point, Rect,
-    Routes, Scene, Side, Trunks, WireOf,
+    Anchor, BlockOf, Corner, Diagram, Endpoint, EndpointOf, Guide, Junction, PORT_MARK_LENGTH,
+    Path, Point, PortRefOf, Rect, Routes, Scene, Trunks, WireOf,
 };
 use crate::{Appearance, BlockPainter, ItemState, Transform, WirePainter, WireStyle};
 
@@ -26,8 +26,8 @@ const HANDLE_SIZE: f32 = 8.0;
 /// Shortest wire segment with a handle on the screen, in points.
 const MIN_HANDLE_SEGMENT: f32 = 24.0;
 
-/// Radius of port marks on the screen, in points, up to a zoom of `1.0`.
-const PORT_MARK_RADIUS: f32 = 5.0;
+/// Radius of port rings on the screen, in points, up to a zoom of `1.0`.
+const PORT_RING_RADIUS: f32 = 5.5;
 
 /// Inputs of a frame that all layers need.
 pub(crate) struct Paint<'a, D: Diagram> {
@@ -88,8 +88,9 @@ impl<D: Diagram> Paint<'_, D> {
         self.painter.add(Shape::mesh(mesh));
     }
 
-    /// Paints the blocks. During a wire drag, `wiring` dims those without a port
-    /// that the wire can connect to.
+    /// Paints the blocks with their port names and the marks of ports without a
+    /// wire. During a wire drag, `wiring` dims the blocks without a port that the
+    /// wire can connect to.
     pub(crate) fn blocks(
         &self,
         wiring: Option<&Wiring<D>>,
@@ -97,7 +98,12 @@ impl<D: Diagram> Paint<'_, D> {
     ) {
         let font_size = valid_font_size(self.appearance.font_size());
         let dimmed = self.dimmed_painter();
+        // Lists the ports in the order of the blocks.
+        let mut open_ports = self.scene.open_ports().peekable();
         for block in self.scene.blocks() {
+            let open: Vec<_> =
+                std::iter::from_fn(|| open_ports.next_if(|port| std::ptr::eq(port.block, block)))
+                    .collect();
             if !self.transform.rect_to_screen(block.rect).is_finite() {
                 continue;
             }
@@ -118,24 +124,28 @@ impl<D: Diagram> Paint<'_, D> {
                     self.port_name(painter, block.anchor(port), font_size, &port.name);
                 }
             }
+            for port in open {
+                // The wire being drawn, or the ring of an allowed port, takes the
+                // place of the mark.
+                if !wiring.is_some_and(|wiring| wiring.replaces_mark(&port)) {
+                    let style = WireStyle::new(self.visuals);
+                    let stroke = style.stroke(&self.transform);
+                    let corners = port.mark(font_size * PORT_MARK_LENGTH);
+                    let corners = corners.map(|corner| self.transform.to_screen(corner));
+                    painter.add(Shape::line(corners.to_vec(), stroke));
+                }
+            }
         }
     }
 
     fn port_name(&self, painter: &Painter, anchor: Anchor, font_size: f32, name: &str) {
-        let size = font_size * 0.85;
-        let align = match anchor.side {
-            Side::Left => Align2::LEFT_CENTER,
-            Side::Right => Align2::RIGHT_CENTER,
-            Side::Top => Align2::CENTER_TOP,
-            Side::Bottom => Align2::CENTER_BOTTOM,
-        };
-        let position = anchor.position + anchor.normal() * (size * -0.4);
+        let place = PortName::new(anchor, font_size);
         paint_text(
             painter,
             &self.transform,
-            self.transform.to_screen(position),
-            align,
-            size,
+            self.transform.to_screen(place.position),
+            place.align,
+            place.size,
             name,
             ink(self.visuals),
         );
@@ -290,9 +300,9 @@ impl<D: Diagram> Paint<'_, D> {
             LooseEnd::Free { path, .. } => (None, rewired, path.as_ref()),
         };
         for port in &wiring.allowed {
-            // The arrowhead takes the place of the mark.
+            // The arrowhead takes the place of the ring.
             if caught != Some(port) {
-                self.port_mark(port);
+                self.port_ring(port);
             }
         }
         if let Some(Ok(anchor)) = caught.map(|port| self.scene.anchor(port)) {
@@ -300,7 +310,7 @@ impl<D: Diagram> Paint<'_, D> {
             let scale = self.transform.mark_scale();
             let stroke = Stroke::new(3.0 * scale, accent(self.visuals));
             self.painter
-                .circle_stroke(center, PORT_MARK_RADIUS * 2.0 * scale, stroke);
+                .circle_stroke(center, PORT_RING_RADIUS * 2.0 * scale, stroke);
         }
         if let Some(path) = path {
             let style = wire.map_or_else(
@@ -329,15 +339,25 @@ impl<D: Diagram> Paint<'_, D> {
         self.scene.wires().iter().position(|wire| wire.id == *id)
     }
 
-    /// Paints a ring around a port.
-    pub(crate) fn port_mark(&self, port: &EndpointOf<D>) {
-        if let Ok(anchor) = self.scene.anchor(port) {
+    /// Paints a ring around a port, with an arrowhead that shows the direction of
+    /// the signal.
+    pub(crate) fn port_ring(&self, port: &EndpointOf<D>) {
+        if let Ok(port) = self.scene.port(port) {
+            let anchor = port.anchor();
             let center = self.transform.to_screen(anchor.position);
             let scale = self.transform.mark_scale();
             let stroke = Stroke::new(2.0 * scale, accent(self.visuals));
             let fill = self.visuals.panel_fill;
             self.painter
-                .circle(center, PORT_MARK_RADIUS * scale, fill, stroke);
+                .circle(center, PORT_RING_RADIUS * scale, fill, stroke);
+            // The mark stands outside the block, and the ring is centred on its
+            // edge.
+            let length = PORT_RING_RADIUS * 0.6 * scale;
+            let inwards = vec2(anchor.normal().x, anchor.normal().y) * (length * -0.5);
+            let corners = port.mark(length / self.transform.scale());
+            let corners = corners.map(|corner| self.transform.to_screen(corner) + inwards);
+            let stroke = Stroke::new(1.5 * scale, accent(self.visuals));
+            self.painter.add(Shape::line(corners.to_vec(), stroke));
         }
     }
 
@@ -386,6 +406,12 @@ impl<D: Diagram> Paint<'_, D> {
 }
 
 impl<D: Diagram> Wiring<D> {
+    /// Returns whether the drag paints something else at a port without a wire.
+    fn replaces_mark(&self, port: &PortRefOf<'_, D>) -> bool {
+        let port = port.endpoint();
+        self.fixed == port || self.allowed.contains(&port)
+    }
+
     /// Returns whether the wire starts at the block or can end there.
     fn concerns(&self, block: &BlockOf<'_, D>) -> bool {
         let mut ports = block.ports.iter();

@@ -17,7 +17,8 @@ can move.
   place, and junction dots where wires from one output separate. A wire drops
   bends that a moved block makes obsolete.
 - **Typed ports:** the application decides which ports connect. The widget marks
-  the allowed targets while the user draws a wire.
+  the allowed targets while the user draws a wire. Ports without a wire show the
+  direction of their signal.
 - **Snapping** to the edges and centres of other blocks, and to a grid.
 - **View:** pan, zoom about the pointer, fit, and an optional panel with buttons
   whose text or icons the application replaces.

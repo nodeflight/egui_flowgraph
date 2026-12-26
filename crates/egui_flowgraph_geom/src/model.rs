@@ -137,6 +137,22 @@ impl<'a, P, T> Port<'a, P, T> {
     }
 }
 
+/// Rule for drawing the names of the ports of a block.
+///
+/// The widget and the SVG export follow it. The accessible names always contain
+/// the name of the port, because a screen reader has no picture to identify a
+/// port by.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum PortNames {
+    /// Draws the names of the inputs if the block has several, and the names of
+    /// the outputs likewise. A single port in a direction has no name.
+    #[default]
+    Several,
+    /// Draws the names of all ports.
+    All,
+}
+
 /// Block with its ports.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block<'a, B, P, T> {
@@ -152,10 +168,12 @@ pub struct Block<'a, B, P, T> {
     pub orientation: Orientation,
     /// Ports in any order.
     pub ports: Vec<Port<'a, P, T>>,
+    /// Rule for drawing the names of the ports.
+    pub port_names: PortNames,
 }
 
 impl<'a, B, P, T> Block<'a, B, P, T> {
-    /// Creates a block.
+    /// Creates a block with the default rule for port names.
     pub fn new(
         id: B,
         name: impl Into<Cow<'a, str>>,
@@ -169,7 +187,14 @@ impl<'a, B, P, T> Block<'a, B, P, T> {
             rect,
             orientation,
             ports: ports.into_iter().collect(),
+            port_names: PortNames::default(),
         }
+    }
+
+    /// Sets the rule for drawing the names of the ports.
+    pub fn with_port_names(mut self, port_names: PortNames) -> Self {
+        self.port_names = port_names;
+        self
     }
 
     /// Returns the position and side of `port` on the canvas.
@@ -184,16 +209,22 @@ impl<'a, B, P, T> Block<'a, B, P, T> {
         }
     }
 
-    /// Returns whether the names of the ports in `direction` are drawn.
-    ///
-    /// A single port in a direction needs no name to be identified, so names
-    /// are drawn from two ports upwards.
+    /// Returns whether a port is on `side` of the canvas.
+    pub fn has_port_on(&self, side: Side) -> bool {
+        let mut ports = self.ports.iter();
+        ports.any(|port| self.orientation.canvas_side(port.side) == side)
+    }
+
+    /// Returns whether the names of the ports in `direction` are drawn, according
+    /// to [`port_names`](Block::port_names).
     pub fn shows_port_names(&self, direction: Direction) -> bool {
-        self.ports
-            .iter()
-            .filter(|port| port.direction == direction)
-            .count()
-            > 1
+        match self.port_names {
+            PortNames::All => true,
+            PortNames::Several => {
+                let ports = self.ports.iter();
+                ports.filter(|port| port.direction == direction).count() > 1
+            }
+        }
     }
 }
 
@@ -363,6 +394,10 @@ mod tests {
         let block = block(Orientation::Right, Vec2::new(40.0, 80.0), ports);
         assert!(block.shows_port_names(Direction::Input));
         assert!(!block.shows_port_names(Direction::Output));
+
+        let block = block.with_port_names(PortNames::All);
+        assert!(block.shows_port_names(Direction::Input));
+        assert!(block.shows_port_names(Direction::Output));
     }
 
     #[test]

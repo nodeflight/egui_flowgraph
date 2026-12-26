@@ -1,0 +1,210 @@
+//! Names and marks of ports in every orientation and theme.
+
+mod common;
+
+use egui_flowgraph::egui::{Theme, vec2};
+use egui_flowgraph::geom::{
+    Block, BlockOf, Diagram, Direction, Endpoint, Orientation, Point, Port, PortNames, PortRefOf,
+    Rect, Route, Side, Vec2, Wire, WireOf,
+};
+use egui_flowgraph::{Flowgraph, FlowgraphState, ViewPanel};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+type State = FlowgraphState<usize, usize, usize>;
+
+/// Name, rectangle, orientation and ports of a block.
+type Body = (
+    &'static str,
+    Rect,
+    Orientation,
+    Vec<Port<'static, usize, ()>>,
+);
+
+/// Blocks with ports of both directions on the listed sides.
+struct Ports {
+    blocks: Vec<Body>,
+    names: PortNames,
+    /// Source block and port, target block and port.
+    wires: Vec<[(usize, usize); 2]>,
+}
+
+fn port(id: usize, direction: Direction, side: Side, offset: f32) -> Port<'static, usize, ()> {
+    let port = match direction {
+        Direction::Input => Port::input(id, format!("in {id}"), offset, ()),
+        Direction::Output => Port::output(id, format!("out {id}"), offset, ()),
+    };
+    port.on_side(side)
+}
+
+impl Diagram for Ports {
+    type BlockId = usize;
+    type PortId = usize;
+    type WireId = usize;
+    type PortType = ();
+
+    fn blocks(&self) -> impl Iterator<Item = BlockOf<'_, Self>> {
+        let blocks = self.blocks.iter().enumerate();
+        blocks.map(|(id, (name, rect, orientation, ports))| {
+            Block::new(id, *name, *rect, *orientation, ports.clone()).with_port_names(self.names)
+        })
+    }
+
+    fn wires(&self) -> impl Iterator<Item = WireOf<'_, Self>> {
+        self.wires.iter().enumerate().map(|(id, ends)| {
+            let [source, target] = ends.map(|(block, port)| Endpoint::new(block, port));
+            Wire::new(id, source, target, Route::Automatic)
+        })
+    }
+
+    fn can_connect(
+        &self,
+        _: PortRefOf<'_, Self>,
+        _: PortRefOf<'_, Self>,
+        _: Option<&usize>,
+    ) -> bool {
+        true
+    }
+}
+
+/// A row with one input and one output per orientation, and a row of blocks with
+/// ports at the top and bottom, and on all sides.
+fn ports() -> Ports {
+    use Direction::{Input, Output};
+    let rect = |x: f32, y: f32, width: f32, height: f32| {
+        Rect::from_min_size(Point::new(x, y), Vec2::new(width, height))
+    };
+    let names = ["Right", "Down", "Left", "Up"];
+    let mut blocks: Vec<_> = [
+        Orientation::Right,
+        Orientation::Down,
+        Orientation::Left,
+        Orientation::Up,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, orientation)| {
+        let single = vec![
+            port(0, Input, Side::Left, 0.5),
+            port(1, Output, Side::Right, 0.5),
+        ];
+        let place = rect(i as f32 * 150.0, 0.0, 100.0, 60.0);
+        (names[i], place, orientation, single)
+    })
+    .collect();
+
+    let pairs = |id: usize, direction, side| {
+        [0.25, 0.75]
+            .into_iter()
+            .enumerate()
+            .map(move |(i, offset)| port(id + i, direction, side, offset))
+    };
+    let vertical: Vec<_> = pairs(0, Input, Side::Top)
+        .chain(pairs(2, Output, Side::Bottom))
+        .collect();
+    let every: Vec<_> = pairs(0, Input, Side::Left)
+        .chain(pairs(2, Input, Side::Top))
+        .chain(pairs(4, Output, Side::Right))
+        .chain(pairs(6, Output, Side::Bottom))
+        .collect();
+    let right = Orientation::Right;
+    blocks.push(("Vertical", rect(0.0, 130.0, 100.0, 60.0), right, vertical));
+    blocks.push((
+        "All sides",
+        rect(150.0, 130.0, 160.0, 80.0),
+        right,
+        every.clone(),
+    ));
+    blocks.push((
+        "Turned",
+        rect(360.0, 130.0, 160.0, 80.0),
+        Orientation::Down,
+        every,
+    ));
+    // Too small for the name of the block between the port names.
+    let small = [
+        (
+            550.0,
+            vec![
+                port(0, Input, Side::Left, 0.5),
+                port(1, Output, Side::Right, 0.5),
+            ],
+        ),
+        (
+            640.0,
+            vec![
+                port(0, Input, Side::Left, 0.5),
+                port(1, Output, Side::Bottom, 0.5),
+            ],
+        ),
+        (
+            730.0,
+            vec![
+                port(0, Input, Side::Top, 0.5),
+                port(1, Output, Side::Bottom, 0.5),
+            ],
+        ),
+    ];
+    for (x, ports) in small {
+        blocks.push(("Small", rect(x, 150.0, 60.0, 30.0), right, ports));
+    }
+    Ports {
+        blocks,
+        names: PortNames::All,
+        // Leaves one port of the right and one of the left block without a wire.
+        wires: vec![[(0, 1), (1, 0)]],
+    }
+}
+
+fn harness(theme: Theme, ports: Ports) -> Harness<'static, State> {
+    let mut harness = Harness::builder()
+        .with_size(vec2(860.0, 300.0))
+        .with_theme(theme)
+        .with_pixels_per_point(2.0)
+        .build_ui_state(
+            move |ui, state: &mut State| {
+                let widget = Flowgraph::new(&ports, state).view_panel(ViewPanel::Hidden);
+                widget.show(ui);
+            },
+            State::default(),
+        );
+    harness.run();
+    harness
+}
+
+/// Compares the image. Other platforms rasterize edges differently, so only
+/// Linux compares.
+fn snapshot(harness: &mut Harness<'_, State>, name: &str) {
+    if cfg!(target_os = "linux") {
+        harness.snapshot(name);
+    }
+}
+
+#[test]
+fn names_and_marks_are_legible_in_the_light_theme() {
+    snapshot(&mut harness(Theme::Light, ports()), "ports_light");
+}
+
+#[test]
+fn names_and_marks_are_legible_in_the_dark_theme() {
+    snapshot(&mut harness(Theme::Dark, ports()), "ports_dark");
+}
+
+#[test]
+fn accessible_names_do_not_depend_on_the_drawn_ones() {
+    for names in [PortNames::Several, PortNames::All] {
+        let harness = harness(Theme::Light, Ports { names, ..ports() });
+        for name in ["Right: in 0", "Right: out 1", "All sides: out 7"] {
+            harness.get_by_label(name);
+        }
+    }
+}
+
+#[test]
+fn hovered_port_shows_its_direction() {
+    let mut harness = harness(Theme::Light, ports());
+    let output = harness.get_by_label("Right: in 0").rect().center();
+    harness.hover_at(output);
+    harness.run();
+    snapshot(&mut harness, "ports_hover");
+}

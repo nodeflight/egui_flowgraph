@@ -14,11 +14,11 @@ it without a GUI library. The editor widget for egui is in the crate
   until a moved block makes them obsolete.
 - **Route cache:** while a block moves, only the wires that it affects are routed
   again.
-- **SVG export** with block symbols and wire styles of the application.
+- **SVG export** with block symbols, port names, marks at ports without a wire, and wire styles of the application.
 - **Interaction geometry:** hit testing, marquee selection, junctions, and
   snapping to blocks and grid.
 - **Feature `serde`:** serialization of points, rectangles, corners,
-  orientations, sides, directions and endpoints.
+  orientations, sides, directions, endpoints and the rule for port names.
 
 `SimpleRouter` does not see other wires, so wires from different outputs can lie
 on top of each other. In a crowded diagram, a wire can cross a block.

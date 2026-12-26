@@ -25,6 +25,9 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
 - Buttons for zoom and fit, as a panel over the canvas (`ViewPanel`) or in a
   toolbar of the application (`ViewControls`), with replaceable contents
   (`ViewButtons`).
+- Marks at ports without a wire, which show the direction of the signal. Rings on
+  hovered ports and on allowed targets of a connection contain the same mark.
+- Block names that keep clear of port names and marks.
 - Names of blocks, ports and buttons for screen readers.
 - Feature `serde` for the view, the selection and the settings of the panel.
 
@@ -32,6 +35,10 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
 
 - Trait `Diagram`, blocks in four orientations with ports on every side, and
   lookup by id through `Scene`.
+- `PortNames`, the rule of a block for drawing port names: from two ports in a
+  direction upwards, or always.
+- `Scene::open_ports` and `PortRef::mark` for ports without a wire. The SVG export
+  draws the same marks as the widget.
 - Trait `Router` with the implementation `SimpleRouter`, bends placed by the user,
   and the route cache `Routes`.
 - Junctions of wires from the same output, hit testing, marquee selection, and

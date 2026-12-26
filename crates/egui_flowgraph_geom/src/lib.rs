@@ -11,7 +11,8 @@
 //! - A [`Block`] has a name, a rectangle, an [`Orientation`] and typed
 //!   [`Port`]s. The rectangle is the one that appears on the canvas. Ports are
 //!   given in the frame of a block that faces right, and [`Block::anchor`]
-//!   computes where they appear.
+//!   computes where they appear. [`PortNames`] decides which names are drawn, and
+//!   [`Scene::open_ports`] lists the ports without a wire.
 //! - A [`Wire`] connects an output to an input. Each [`Endpoint`] names both
 //!   block and port. The [`Route`] is automatic or holds the corner points
 //!   that the user placed.
@@ -143,13 +144,13 @@ pub use hit::{Enclosed, Hit, HitOf, bounds, enclosed, hit_test, nearest_port};
 pub use junctions::{Junction, Stroke, Trunks};
 pub use model::{
     Bends, Block, BlockOf, DEFAULT_MIN_SIZE, Diagram, Direction, Endpoint, EndpointOf, Port,
-    PortRefOf, Route, Wire, WireOf,
+    PortNames, PortRefOf, Route, Wire, WireOf,
 };
 pub use orientation::{Orientation, Side};
 pub use path::{Path, PathPoint};
 pub use router::{DEFAULT_STUB, RouteRequest, Router, SimpleRouter};
 pub use routes::Routes;
-pub use scene::{Anchor, Connection, EndpointError, PortRef, Scene};
+pub use scene::{Anchor, Connection, EndpointError, PORT_MARK_LENGTH, PortRef, Scene};
 pub use shape::{Corner, Point, Rect, Vec2};
 pub use simplify::RouteChange;
 pub use snap::{Guide, Snap, Snapping};

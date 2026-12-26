@@ -208,6 +208,10 @@
 //!   places them, so rotating and flipping do not change the list.
 //! - [`Port::on_side`](geom::Port::on_side) puts a port on the top or bottom.
 //!   Port names appear from two ports in the same direction upwards.
+//!   [`Block::with_port_names`](geom::Block::with_port_names) with
+//!   [`PortNames::All`](geom::PortNames::All) shows them all.
+//! - A port without a wire has an open arrowhead that points into the block at an
+//!   input and out of it at an output.
 //! - An event that the application ignores leaves the diagram as it was. An
 //!   editor without rotation, for example, has an empty arm for it.
 //!

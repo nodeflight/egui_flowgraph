@@ -1,6 +1,6 @@
 //! Per-frame listing of a diagram with lookup of blocks and ports by id.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::{
@@ -25,6 +25,10 @@ impl Anchor {
     }
 }
 
+/// Length of the mark at a port without a wire, relative to the height of block
+/// names. The widget and the SVG export use it with [`PortRef::mark`].
+pub const PORT_MARK_LENGTH: f32 = 0.5;
+
 /// Port together with its block.
 #[derive(Debug, PartialEq)]
 pub struct PortRef<'a, B, P, T> {
@@ -47,6 +51,24 @@ impl<B, P, T> PortRef<'_, B, P, T> {
     /// Returns the position and side of the port on the canvas.
     pub fn anchor(&self) -> Anchor {
         self.block.anchor(self.port)
+    }
+
+    /// Returns the corners of the open arrowhead that marks a port without a
+    /// wire, with the tip in the middle. The arrowhead stands outside the block
+    /// and points in the direction of the signal: into the block at an input,
+    /// out of it at an output.
+    ///
+    /// `length` is the distance from the block to the outer end.
+    pub fn mark(&self, length: f32) -> [Point; 3] {
+        let Anchor { position, side } = self.anchor();
+        let outer = position + side.normal() * length;
+        let (tip, base) = match self.port.direction {
+            Direction::Input => (position, outer),
+            Direction::Output => (outer, position),
+        };
+        // The normal with its axes swapped is perpendicular to it.
+        let across = Vec2::new(side.normal().y, side.normal().x) * (length * 0.7);
+        [base + across, tip, base + across * -1.0]
     }
 }
 
@@ -218,6 +240,24 @@ impl<'a, D: Diagram> Scene<'a, D> {
         self.port(endpoint).map(|port| port.anchor())
     }
 
+    /// Returns the ports at which no wire ends or starts, in drawing order.
+    ///
+    /// A wire with a missing end is not drawn, and does not count.
+    pub fn open_ports(&self) -> impl Iterator<Item = PortRefOf<'_, D>> {
+        let wires = self.wires.iter();
+        let complete =
+            wires.filter(|wire| self.port(&wire.source).is_ok() && self.port(&wire.target).is_ok());
+        let wired: HashSet<(&D::BlockId, &D::PortId)> = complete
+            .flat_map(|wire| [&wire.source, &wire.target])
+            .map(|end| (&end.block, &end.port))
+            .collect();
+        let ports = self
+            .blocks
+            .iter()
+            .flat_map(|block| block.ports.iter().map(move |port| PortRef { block, port }));
+        ports.filter(move |port| !wired.contains(&(&port.block.id, &port.port.id)))
+    }
+
     /// Returns the connection between two ports given in either order; `None`
     /// if it is not allowed.
     ///
@@ -364,6 +404,54 @@ mod tests {
         let found = scene.block(&"gain").unwrap();
         assert_eq!(found.name, "gain");
         assert_eq!(found.rect, scene.blocks()[0].rect);
+    }
+
+    #[test]
+    fn open_ports_have_no_complete_wire() {
+        let model = model();
+        let scene = Scene::new(&model);
+        // The wire to the missing block does not count.
+        let open: Vec<End> = scene.open_ports().map(|port| port.endpoint()).collect();
+        assert_eq!(
+            open,
+            [
+                end("gain", "in"),
+                end("sum", "out"),
+                end("gate", "in"),
+                end("gate", "out"),
+            ]
+        );
+    }
+
+    #[test]
+    fn marks_point_along_the_signal() {
+        for orientation in Orientation::ALL {
+            for side in Side::ALL {
+                for direction in [Direction::Input, Direction::Output] {
+                    let mut port = Port::input(0, "a", 0.5, ()).on_side(side);
+                    port.direction = direction;
+                    let rect = Rect::from_min_size(Point::new(0.0, 0.0), Vec2::new(40.0, 20.0));
+                    let block = Block::new(0, "", rect, orientation, [port]);
+                    let port = PortRef {
+                        block: &block,
+                        port: &block.ports[0],
+                    };
+                    let [a, tip, b] = port.mark(6.0);
+                    let base = a + (b - a) * 0.5;
+                    let along = tip - base;
+                    let normal = port.anchor().normal();
+                    let outwards = along.x * normal.x + along.y * normal.y;
+                    let expected = match direction {
+                        Direction::Input => -6.0,
+                        Direction::Output => 6.0,
+                    };
+                    assert_eq!(outwards, expected, "{orientation:?} {side:?}");
+                    for point in [a, tip, b] {
+                        assert!(!Rect::from_corners(point, base).overlaps(&rect));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

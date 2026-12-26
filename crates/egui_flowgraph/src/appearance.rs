@@ -4,7 +4,7 @@
 use egui::{Align2, Color32, FontId, Painter, Pos2, Stroke, StrokeKind, Visuals, vec2};
 
 use crate::Transform;
-use crate::geom::{BlockOf, Diagram, Path, Point, Rect, WireOf};
+use crate::geom::{Anchor, BlockOf, Diagram, PORT_MARK_LENGTH, Path, Point, Rect, Side, WireOf};
 
 const DEFAULT_FONT_SIZE: f32 = 12.0;
 
@@ -237,7 +237,8 @@ impl<D: Diagram> BlockPainter<'_, D> {
     }
 
     /// Paints the default body: a rectangle with the name of the block. A name
-    /// that does not fit stands below the block.
+    /// that does not fit between the port names stands below the block, or above
+    /// it if only the bottom has ports.
     pub fn paint_default(&self) {
         self.outline();
         let size = self.block.rect.size();
@@ -247,17 +248,46 @@ impl<D: Diagram> BlockPainter<'_, D> {
             self.font_size,
             &self.block.name,
         );
-        if name.x <= size.x && name.y <= size.y {
-            let center = self.block.rect.center();
+        let center = self.block.rect.center();
+        let corner = Point::new(center.x - name.x / 2.0, center.y - name.y / 2.0);
+        let place = Rect::from_min_size(corner, crate::geom::Vec2::new(name.x, name.y));
+        let covers_port_name = || self.port_names().any(|other| place.overlaps(&other));
+        if name.x <= size.x && name.y <= size.y && !covers_port_name() {
             self.text(
                 center,
                 Align2::CENTER_CENTER,
                 self.font_size,
                 &self.block.name,
             );
+        } else if self.block.has_port_on(Side::Bottom) && !self.block.has_port_on(Side::Top) {
+            self.name_above();
         } else {
             self.name_below();
         }
+    }
+
+    /// Returns the rectangles of the drawn port names.
+    fn port_names(&self) -> impl Iterator<Item = Rect> {
+        let ports = self.block.ports.iter();
+        let shown = ports.filter(|port| self.block.shows_port_names(port.direction));
+        shown.map(|port| {
+            let name = PortName::new(self.block.anchor(port), self.font_size);
+            let size = text_size(self.painter, &self.transform, name.size, &port.name);
+            let min = name.align.anchor_size(egui::Pos2::ZERO, size).min;
+            let corner = Point::new(name.position.x + min.x, name.position.y + min.y);
+            Rect::from_min_size(corner, crate::geom::Vec2::new(size.x, size.y))
+        })
+    }
+
+    /// Returns the distance of the name of the block from `side`, beyond the
+    /// marks of ports.
+    fn name_distance(&self, side: Side) -> f32 {
+        let marks = if self.block.has_port_on(side) {
+            PORT_MARK_LENGTH
+        } else {
+            0.0
+        };
+        self.font_size * (0.3 + marks)
     }
 
     /// Paints the rectangle of the default body.
@@ -271,7 +301,10 @@ impl<D: Diagram> BlockPainter<'_, D> {
     /// Paints the name of the block below its rectangle.
     pub fn name_below(&self) {
         let rect = self.block.rect;
-        let position = Point::new(rect.center().x, rect.max().y + self.font_size * 0.3);
+        let position = Point::new(
+            rect.center().x,
+            rect.max().y + self.name_distance(Side::Bottom),
+        );
         self.text(
             position,
             Align2::CENTER_TOP,
@@ -284,7 +317,10 @@ impl<D: Diagram> BlockPainter<'_, D> {
     /// at the bottom.
     pub fn name_above(&self) {
         let rect = self.block.rect;
-        let position = Point::new(rect.center().x, rect.min().y - self.font_size * 0.3);
+        let position = Point::new(
+            rect.center().x,
+            rect.min().y - self.name_distance(Side::Top),
+        );
         self.text(
             position,
             Align2::CENTER_BOTTOM,
@@ -307,6 +343,32 @@ impl<D: Diagram> BlockPainter<'_, D> {
             text,
             color,
         );
+    }
+}
+
+/// Placement of the name of a port inside its block.
+pub(crate) struct PortName {
+    /// Canvas position at which `align` applies.
+    pub(crate) position: Point,
+    pub(crate) align: Align2,
+    /// Height in canvas units.
+    pub(crate) size: f32,
+}
+
+impl PortName {
+    /// `font_size` is the height of block names.
+    pub(crate) fn new(anchor: Anchor, font_size: f32) -> Self {
+        let size = font_size * 0.85;
+        Self {
+            position: anchor.position + anchor.normal() * (size * -0.4),
+            align: match anchor.side {
+                Side::Left => Align2::LEFT_CENTER,
+                Side::Right => Align2::RIGHT_CENTER,
+                Side::Top => Align2::CENTER_TOP,
+                Side::Bottom => Align2::CENTER_BOTTOM,
+            },
+            size,
+        }
     }
 }
 

@@ -275,7 +275,7 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
                 }
             }
             if let Some(Hit::Port(port)) = &hovered {
-                paint.port_mark(port);
+                paint.port_ring(port);
             }
             if let Some(Drag::Marquee { origin, .. }) = &state.session.drag
                 && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
