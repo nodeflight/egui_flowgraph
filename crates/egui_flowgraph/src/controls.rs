@@ -29,7 +29,8 @@ const PANEL_MARGIN: f32 = 8.0;
 pub enum ViewPanel {
     /// The canvas has no panel.
     Hidden,
-    /// The panel lies over the canvas.
+    /// The panel lies over the canvas. [`Viewport::Fit`] keeps the diagram clear
+    /// of it.
     Shown {
         /// Corner of the widget where the panel is.
         corner: Corner,
@@ -247,19 +248,16 @@ impl<'a> ViewControls<'a> {
 
     /// Adds the controls to `ui` and applies clicks to the viewport.
     pub fn show(self, ui: &mut Ui) {
-        let default;
-        let buttons = match self.buttons {
-            Some(buttons) => buttons,
-            None => {
-                default = ViewButtons::default();
-                &default
-            }
-        };
-        if let Some(viewport) = show_items(ui, *self.viewport, self.items, buttons) {
+        let buttons = or_default(self.buttons);
+        if let Some(viewport) = show_items(ui, *self.viewport, self.items, &buttons) {
             *self.viewport = viewport;
             ui.ctx().request_repaint();
         }
     }
+}
+
+fn or_default<'a>(buttons: Option<&'a ViewButtons<'a>>) -> Cow<'a, ViewButtons<'a>> {
+    buttons.map_or_else(|| Cow::Owned(ViewButtons::default()), Cow::Borrowed)
 }
 
 /// Shows the controls and returns the viewport that the user chose.
@@ -333,32 +331,36 @@ pub(crate) fn pointer_on_panel(ui: &Ui, canvas: &Response) -> bool {
         .is_some_and(|panel| panel.enabled() && panel.contains_pointer())
 }
 
-/// Shows the panel over the canvas and applies clicks to the viewport.
+/// Panel that fits into the widget.
+pub(crate) struct PlacedPanel {
+    /// Rectangle on the screen.
+    pub(crate) rect: Rect,
+    /// Items for which the widget has room.
+    items: ViewItems,
+}
+
+fn panel_frame(ui: &Ui) -> Frame {
+    Frame::popup(ui.style())
+        .inner_margin(4)
+        .shadow(Shadow::NONE)
+}
+
+/// Returns the place of the panel over the canvas, or `None` if the panel is
+/// hidden or the widget has no room for it.
 ///
-/// Runs after everything else of the widget, because egui gives the pointer to
-/// the widget that was added last.
-pub(crate) fn show_panel(
+/// The place does not depend on the view, because a fit depends on the place.
+pub(crate) fn place_panel(
     ui: &mut Ui,
     canvas: &Response,
     panel: ViewPanel,
     buttons: Option<&ViewButtons<'_>>,
-    viewport: &mut Viewport,
-) {
+) -> Option<PlacedPanel> {
     let ViewPanel::Shown { corner, items } = panel else {
-        return;
+        return None;
     };
     let id = panel_id(canvas);
-    let default;
-    let buttons = match buttons {
-        Some(buttons) => buttons,
-        None => {
-            default = ViewButtons::default();
-            &default
-        }
-    };
-    let frame = Frame::popup(ui.style())
-        .inner_margin(4)
-        .shadow(Shadow::NONE);
+    let buttons = or_default(buttons);
+    let margin = panel_frame(ui).total_margin().sum();
     let space = canvas.rect.shrink(PANEL_MARGIN);
 
     // The buttons matter more than the zoom level where space is short.
@@ -366,19 +368,32 @@ pub(crate) fn show_panel(
         percentage: false,
         ..items
     };
-    let fitting = [items, without_percentage]
+    [items, without_percentage]
         .into_iter()
         .filter(|items| !items.is_empty())
         .find_map(|items| {
-            let content = measure(ui, id, space, *viewport, items, buttons);
-            let size = (content + frame.total_margin().sum()).ceil();
-            (size.x <= space.width() && size.y <= space.height()).then_some((items, size))
-        });
-    let Some((items, size)) = fitting else {
-        return;
-    };
+            let size = (measure(ui, id, space, items, &buttons) + margin).ceil();
+            (size.x <= space.width() && size.y <= space.height()).then(|| PlacedPanel {
+                rect: in_corner(space, size, corner).round_ui(),
+                items,
+            })
+        })
+}
 
-    let rect = in_corner(space, size, corner).round_ui();
+/// Shows the panel over the canvas and applies clicks to the viewport.
+///
+/// Runs after everything else of the widget, because egui gives the pointer to
+/// the widget that was added last.
+pub(crate) fn show_panel(
+    ui: &mut Ui,
+    canvas: &Response,
+    panel: &PlacedPanel,
+    buttons: Option<&ViewButtons<'_>>,
+    viewport: &mut Viewport,
+) {
+    let &PlacedPanel { rect, items } = panel;
+    let id = panel_id(canvas);
+    let frame = panel_frame(ui);
     let clip = ui.clip_rect().intersect(canvas.rect);
     // Takes the clicks and drags beside the buttons and on disabled buttons.
     // Not focusable, as the canvas.
@@ -393,7 +408,7 @@ pub(crate) fn show_panel(
     let mut child =
         ui.new_child(panel_ui(id.with("content"), content).accessibility_parent(canvas.id));
     child.set_clip_rect(clip);
-    if let Some(chosen) = show_items(&mut child, *viewport, items, buttons) {
+    if let Some(chosen) = show_items(&mut child, *viewport, items, &or_default(buttons)) {
         *viewport = chosen;
         ui.ctx().request_repaint();
     }
@@ -414,7 +429,6 @@ fn measure(
     ui: &mut Ui,
     id: egui::Id,
     space: Rect,
-    viewport: Viewport,
     items: ViewItems,
     buttons: &ViewButtons<'_>,
 ) -> egui::Vec2 {
@@ -423,7 +437,8 @@ fn measure(
     // one row and grows with larger contents.
     let row = Rect::from_min_size(space.min, vec2(space.width(), ui.spacing().interact_size.y));
     let mut child = ui.new_child(panel_ui(id, row).invisible());
-    show_items(&mut child, viewport, items, buttons);
+    // `Viewport::Fit` takes the room of the longest zoom level.
+    show_items(&mut child, Viewport::Fit, items, buttons);
     child.min_size()
 }
 

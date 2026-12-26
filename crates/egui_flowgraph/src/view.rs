@@ -13,6 +13,13 @@ const FIT_MARGIN: f32 = 32.0;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Viewport {
     /// The next frame shows the whole diagram and stores the resulting view.
+    ///
+    /// The view is [`View::fit`] with the bounding box of the blocks and wires,
+    /// unless the [`ViewPanel`](crate::ViewPanel) covers a part of that box or of
+    /// the margin around it. The diagram is then centred in the area above or
+    /// below the panel, or in the area beside it, whichever gives the larger zoom.
+    /// At the same zoom, the area above or below is used. A widget without room
+    /// for the diagram in either area shows it as without a panel.
     #[default]
     Fit,
     /// The user or the application chose the view.
@@ -87,6 +94,40 @@ impl View {
         let available = (size - vec2(2.0, 2.0) * FIT_MARGIN).max(vec2(1.0, 1.0));
         let zoom = (available.x / content.size().x).min(available.y / content.size().y);
         Self::new(content.center(), zoom.min(1.0))
+    }
+
+    /// Returns the view that shows `content` in `widget` clear of `panel`.
+    ///
+    /// Equals [`View::fit`] if `panel` is clear of the content and its margin, or
+    /// if no area beside `panel` has room for both.
+    pub(crate) fn fit_clear_of(content: Rect, widget: egui::Rect, panel: egui::Rect) -> Self {
+        // Sizes instead of positions, whose rounding errors grow with the distance
+        // of the content from the origin.
+        let shown_size = |view: &Self| {
+            vec2(content.size().x, content.size().y) * view.zoom + vec2(2.0, 2.0) * FIT_MARGIN
+        };
+        let whole = Self::fit(content, widget.size());
+        let shown = egui::Rect::from_center_size(widget.center(), shown_size(&whole));
+        if !shown.intersects(panel) {
+            return whole;
+        }
+        // `max_by` returns the last of equal elements.
+        [
+            widget.with_max_x(panel.min.x),
+            widget.with_min_x(panel.max.x),
+            widget.with_max_y(panel.min.y),
+            widget.with_min_y(panel.max.y),
+        ]
+        .into_iter()
+        .filter_map(|area| {
+            let view = Self::fit(content, area.size());
+            // `fit` exceeds an area that is smaller than the margins or that needs
+            // less than the smallest zoom.
+            let room = area.size() - shown_size(&view);
+            (room.min_elem() > -0.01).then(|| view.panned(area.center() - widget.center()))
+        })
+        .max_by(|a, b| a.zoom.total_cmp(&b.zoom))
+        .unwrap_or(whole)
     }
 
     /// Returns the canvas point in the middle of the widget.
@@ -224,6 +265,91 @@ mod tests {
 
         let small = Rect::from_corners(Point::default(), Point::new(10.0, 0.0));
         assert_eq!(View::fit(small, widget().size()).zoom(), 1.0);
+    }
+
+    fn content(width: f32, height: f32) -> Rect {
+        Rect::from_min_size(Point::new(-70.0, 30.0), Vec2::new(width, height))
+    }
+
+    /// Returns a panel of 200 by 30 in each corner of the widget.
+    fn panels() -> [egui::Rect; 4] {
+        use egui::Align2;
+        [
+            Align2::LEFT_TOP,
+            Align2::RIGHT_TOP,
+            Align2::LEFT_BOTTOM,
+            Align2::RIGHT_BOTTOM,
+        ]
+        .map(|corner| corner.align_size_within_rect(vec2(200.0, 30.0), widget().shrink(8.0)))
+    }
+
+    /// Returns the content with its margin on the screen, clear of the panel.
+    #[track_caller]
+    fn shown_clear(content: Rect, panel: egui::Rect) -> (View, egui::Rect) {
+        let view = View::fit_clear_of(content, widget(), panel);
+        let shown = view.transform(widget()).rect_to_screen(content);
+        let shown = shown.expand(FIT_MARGIN - 0.02);
+        assert!(widget().contains_rect(shown), "{shown:?} {panel:?}");
+        assert!(!shown.intersects(panel), "{shown:?} {panel:?}");
+        (view, shown)
+    }
+
+    #[test]
+    fn fit_leaves_out_the_strip_that_costs_less_zoom() {
+        for panel in panels() {
+            let is_above = panel.center().y < widget().center().y;
+            let is_left = panel.center().x < widget().center().x;
+
+            // Tight in both directions: 300 - 38 - 64 points remain in height.
+            let (view, shown) = shown_clear(content(672.0, 472.0), panel);
+            assert!((view.zoom() - 198.0 / 472.0).abs() < 1e-4);
+            assert!((shown.center().x - widget().center().x).abs() < 0.01);
+            assert_eq!(shown.center().y > widget().center().y, is_above);
+
+            // Tight in height: 400 - 208 - 64 points remain in width.
+            let (view, shown) = shown_clear(content(100.0, 472.0), panel);
+            assert_eq!(
+                view.zoom(),
+                View::fit(content(100.0, 472.0), widget().size()).zoom()
+            );
+            assert!((shown.center().y - widget().center().y).abs() < 0.01);
+            assert_eq!(shown.center().x > widget().center().x, is_left);
+        }
+    }
+
+    #[test]
+    fn fit_moves_content_that_has_room_beside_the_panel() {
+        for panel in panels() {
+            // Room above or below, and room on either side.
+            for (width, height) in [(330.0, 190.0), (120.0, 190.0)] {
+                let (view, shown) = shown_clear(content(width, height), panel);
+                assert_eq!(view.zoom(), 1.0);
+                assert!((shown.center().x - widget().center().x).abs() < 0.01);
+            }
+            // Room only on the side.
+            let (view, _) = shown_clear(content(120.0, 236.0), panel);
+            assert_eq!(view.zoom(), 1.0);
+        }
+    }
+
+    #[test]
+    fn fit_without_overlap_or_without_room_ignores_the_panel() {
+        for panel in panels() {
+            // The last one needs less than the smallest zoom beside the panel.
+            for content in [
+                content(50.0, 40.0),
+                content(3000.0, 40.0),
+                content(3300.0, 2300.0),
+            ] {
+                let view = View::fit_clear_of(content, widget(), panel);
+                assert_eq!(view, View::fit(content, widget().size()));
+            }
+        }
+        let small = egui::Rect::from_min_size(Pos2::ZERO, vec2(220.0, 90.0));
+        let panel = egui::Rect::from_min_max(pos2(12.0, 52.0), pos2(212.0, 82.0));
+        let content = content(400.0, 300.0);
+        let view = View::fit_clear_of(content, small, panel);
+        assert_eq!(view, View::fit(content, small.size()));
     }
 
     #[cfg(feature = "serde")]

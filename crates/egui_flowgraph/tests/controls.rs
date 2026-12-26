@@ -5,7 +5,7 @@ mod common;
 
 use egui_flowgraph::egui::accesskit::Role;
 use egui_flowgraph::egui::{
-    Event as Input, Image, Key, Modifiers, PointerButton, Pos2, TextureId, Vec2, vec2,
+    Event as Input, Image, Key, Modifiers, PointerButton, Pos2, Rect, TextureId, Vec2, vec2,
 };
 use egui_flowgraph::geom::{Corner, Point};
 use egui_flowgraph::*;
@@ -236,6 +236,138 @@ fn panel_is_in_the_chosen_corner() {
         press(&mut h, "Zoom in");
         assert_eq!(h.state().view().zoom(), 1.25);
     }
+}
+
+/// Returns the blocks and wires of a row on the screen.
+fn row_rect(pane: &Pane) -> Rect {
+    let end = Row::position(pane.row.names.len() - 1);
+    Rect::from_min_max(pane.screen(0.0, 0.0), pane.screen(end.x + 60.0, 40.0))
+}
+
+fn panel_rect<S>(h: &Harness<'_, S>) -> Rect {
+    let names = ["Fit", "Zoom out", "Zoom in"];
+    let buttons = names.map(|name| h.get_by_label(name).rect());
+    buttons.into_iter().reduce(Rect::union).unwrap().expand(5.0)
+}
+
+const EIGHT: [&str; 8] = ["A", "B", "C", "D", "E", "F", "G", "H"];
+
+/// Fits a row beside a panel, and returns the zoom and the position of the row.
+///
+/// Checks that every fit gives the same view, beginning with the first frame.
+fn fit_beside_panel(
+    names: &[&'static str],
+    size: Vec2,
+    panel: ViewPanel,
+    buttons: &'static ViewButtons<'static>,
+) -> (f32, Rect) {
+    let mut h = Harness::builder()
+        .with_size(vec2(640.0, 340.0))
+        .build_ui_state(
+            move |ui, (pane, views): &mut (Pane, Vec<View>)| {
+                pane.show_with(ui, |widget| {
+                    widget.size(size).view_panel(panel).view_buttons(buttons)
+                });
+                views.push(pane.view());
+            },
+            (Pane::new(names), vec![]),
+        );
+    h.run();
+    for zoom in [View::MAX_ZOOM, View::MIN_ZOOM] {
+        h.state_mut().0.state.viewport = Viewport::View(View::new(Point::default(), zoom));
+        h.run();
+        h.state_mut().0.state.viewport = Viewport::Fit;
+        h.run();
+        let view = h.state().0.view();
+        assert_eq!(h.state().1[0], view);
+        assert_eq!(h.state().1.last(), Some(&view));
+    }
+    let row = row_rect(&h.state().0);
+    assert!(h.get_by_role(Role::Canvas).rect().contains_rect(row));
+    if panel != ViewPanel::Hidden {
+        // Block names lie up to 20 points beside the blocks.
+        assert!(!row.expand(20.0).intersects(panel_rect(&h)), "{panel:?}");
+    }
+    let origin = h.get_by_role(Role::Canvas).rect().min;
+    (h.state().0.view().zoom(), row.translate(-origin.to_vec2()))
+}
+
+fn leaked(buttons: ViewButtons<'static>) -> &'static ViewButtons<'static> {
+    Box::leak(Box::new(buttons))
+}
+
+#[test]
+fn fit_keeps_the_diagram_clear_of_the_panel() {
+    let buttons = leaked(ViewButtons::default());
+    let abc = &["A", "B", "C"];
+    for corner in Corner::ALL {
+        let items = ViewItems::ALL;
+        let panel = ViewPanel::Shown { corner, items };
+        let is_left = matches!(corner, Corner::TopLeft | Corner::BottomLeft);
+        let is_top = matches!(corner, Corner::TopLeft | Corner::TopRight);
+        let fit =
+            |names: &[&'static str], size, panel| fit_beside_panel(names, size, panel, buttons);
+
+        // Tight in width: the row moves away and keeps its zoom.
+        let size = vec2(500.0, 130.0);
+        let (zoom, row) = fit(&EIGHT, size, panel);
+        let (hidden_zoom, hidden_row) = fit(&EIGHT, size, ViewPanel::Hidden);
+        assert_eq!(zoom, hidden_zoom);
+        assert!((row.center().x - 250.0).abs() < 0.01);
+        assert_eq!(row.center().y > hidden_row.center().y, is_top);
+
+        // Tight in height: the row is beside the panel.
+        let size = vec2(500.0, 105.0);
+        let (zoom, row) = fit(abc, size, panel);
+        assert_eq!(fit(abc, size, ViewPanel::Hidden).0, 1.0);
+        assert!(zoom > 0.4 && zoom < 1.0, "{zoom}");
+        assert!((row.center().y - 52.5).abs() < 0.01);
+        assert_eq!(row.center().x > 250.0, is_left);
+
+        // Clear of the panel in any case.
+        let size = vec2(500.0, 300.0);
+        assert_eq!(fit(abc, size, panel), fit(abc, size, ViewPanel::Hidden));
+    }
+}
+
+#[test]
+fn fit_takes_the_size_of_replaced_buttons() {
+    let large = leaked(ViewButtons {
+        zoom_in: ViewButton::new("Zoom in").content("Show\nthe\ndiagram\nlarger"),
+        ..Default::default()
+    });
+    let default = leaked(ViewButtons::default());
+    let fit = |buttons| {
+        let size = vec2(500.0, 200.0);
+        fit_beside_panel(&["A", "B", "C"], size, ViewPanel::default(), buttons)
+    };
+    let ((zoom, row), (default_zoom, default_row)) = (fit(large), fit(default));
+    assert_eq!((zoom, default_zoom), (1.0, 1.0));
+    assert!(row.center().y < default_row.center().y);
+}
+
+#[test]
+fn fit_ignores_a_panel_without_room() {
+    // The first widget has no panel, the second no room for a row beside it.
+    for (size, is_shown) in [(vec2(120.0, 200.0), false), (vec2(270.0, 80.0), true)] {
+        let shown = with_panel(size, ViewPanel::default());
+        assert_eq!(shown.query_by_label("Fit").is_some(), is_shown);
+        let hidden = with_panel(size, ViewPanel::Hidden);
+        assert_eq!(shown.state().view(), hidden.state().view());
+    }
+}
+
+#[test]
+fn fit_button_keeps_the_focus() {
+    let mut h = with_panel(vec2(500.0, 105.0), ViewPanel::default());
+    let fitted = h.state().view();
+    press(&mut h, "Zoom in");
+    h.get_by_label("Fit").focus();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(h.state().view(), fitted);
+    assert!(h.get_by_label("Fit").is_focused());
 }
 
 #[test]

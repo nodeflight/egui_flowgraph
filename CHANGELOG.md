@@ -24,7 +24,7 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
 - Trait `Appearance` for block symbols, wire styles and wire decorations.
 - Buttons for zoom and fit, as a panel over the canvas (`ViewPanel`) or in a
   toolbar of the application (`ViewControls`), with replaceable contents
-  (`ViewButtons`).
+  (`ViewButtons`). A fit keeps the diagram clear of the panel.
 - Marks at ports without a wire, which show the direction of the signal. Rings on
   hovered ports and on allowed targets of a connection contain the same mark.
 - Block names that keep clear of port names and marks.

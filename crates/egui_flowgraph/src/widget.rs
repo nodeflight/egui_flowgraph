@@ -5,7 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use egui::accesskit::Action;
 use egui::{AsIdSalt, IdSalt, Response, Role, Sense, Ui, UiBuilder, WidgetInfo, vec2};
 
-use crate::controls::{pointer_on_panel, show_panel};
+use crate::controls::{place_panel, pointer_on_panel, show_panel};
 use crate::edit::{Edit, Overlay};
 use crate::geom::{BlockOf, Corner, DEFAULT_STUB, Diagram, Hit, MazeRouter, Router, Scene, bounds};
 use crate::interact::{Interaction, Outcome, cursor, hovered, resizable_block, select_block};
@@ -182,10 +182,30 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
         // Not focusable with the Tab key, because no key acts on the widget.
         let response = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
 
-        let content = || bounds(&scene, &state.session.routes);
+        // The size is not final in a sizing pass or while a panel opens.
+        let is_sized = rect.width() >= 1.0 && rect.height() >= 1.0 && !ui.is_sizing_pass();
+
+        // Exists with and without the panel, so that the automatic ids of the
+        // widgets that follow stay the same.
+        let salt = IdSalt::new(("flowgraph panel", id.value()));
+        let mut panel_ui = ui.new_child(UiBuilder::new().id_salt(salt).max_rect(rect));
+        let mut place_panel =
+            || place_panel(&mut panel_ui, &response, self.view_panel, self.view_buttons);
+        // A second measurement of a panel that is shown would change the automatic
+        // ids of its buttons, so the panel below takes the place from the fit.
+        let mut panel = None;
         let mut view = match state.viewport {
             Viewport::View(view) => view,
-            Viewport::Fit => content().map_or_else(View::default, |b| View::fit(b, rect.size())),
+            Viewport::Fit => match bounds(&scene, &state.session.routes) {
+                Some(content) => {
+                    panel = is_sized.then(&mut place_panel).flatten();
+                    match &panel {
+                        Some(panel) => View::fit_clear_of(content, rect, panel.rect),
+                        None => View::fit(content, rect.size()),
+                    }
+                }
+                None => View::default(),
+            },
         };
         let Outcome { mut events, edit } = Interaction {
             ui,
@@ -207,8 +227,6 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
         } else if was_editing {
             state.session.routes.update(&scene, self.router);
         }
-        // The size is not final in a sizing pass or while a panel opens.
-        let is_sized = rect.width() >= 1.0 && rect.height() >= 1.0 && !ui.is_sizing_pass();
         if is_sized {
             state.viewport = Viewport::View(view);
         }
@@ -279,15 +297,14 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
             }
         }
 
-        // Exists with and without the panel, so that the automatic ids of the
-        // widgets that follow stay the same.
-        let salt = IdSalt::new(("flowgraph panel", id.value()));
-        let mut panel_ui = ui.new_child(UiBuilder::new().id_salt(salt).max_rect(rect));
-        if is_sized && ui.is_rect_visible(rect) {
+        if is_sized
+            && ui.is_rect_visible(rect)
+            && let Some(panel) = panel.or_else(place_panel)
+        {
             show_panel(
                 &mut panel_ui,
                 &response,
-                self.view_panel,
+                &panel,
                 self.view_buttons,
                 &mut state.viewport,
             );
