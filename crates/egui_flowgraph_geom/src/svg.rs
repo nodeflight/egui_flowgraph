@@ -393,10 +393,13 @@ impl Canvas {
         // The line ends inside the arrowhead, so that it does not widen the
         // tip.
         if let [.., before, end] = &mut points[..] {
-            let (dx, dy) = (before.x - end.x, before.y - end.y);
+            // The length of a finite segment can exceed the range of f32.
+            let step = |from: f32, to: f32| f64::from(to) - f64::from(from);
+            let (dx, dy) = (step(end.x, before.x), step(end.y, before.y));
             let length = dx.abs() + dy.abs();
-            let cut = (self.arrow_length() * 0.5).min(length * 0.5) / length;
-            *end = Point::new(end.x + dx * cut, end.y + dy * cut);
+            let cut = (f64::from(self.arrow_length()) * 0.5).min(length * 0.5) / length;
+            let at = |from: f32, step: f64| (f64::from(from) + step * cut) as f32;
+            *end = Point::new(at(end.x, dx), at(end.y, dy));
         }
         let points: Vec<String> = points
             .iter()
@@ -768,6 +771,19 @@ mod tests {
             "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"88 88 34 34\" \
              width=\"34\" height=\"34\" font-family=\"sans-serif\">\n<overlay/>\n</svg>\n"
         );
+    }
+
+    #[test]
+    fn long_segment_keeps_its_end() {
+        let mut canvas = Canvas {
+            body: String::new(),
+            bounds: None,
+            font: DEFAULT_FONT_SIZE,
+        };
+        let points = vec![Point::new(f32::MIN, 5.0), Point::new(f32::MAX, 5.0)];
+        canvas.stroke(&Stroke { wire: 0, points }, &WireStyle::default());
+        let line = format!("{},5 {},5", number(f32::MIN), number(f32::MAX));
+        assert!(canvas.body.contains(&line), "{}", canvas.body);
     }
 
     #[test]
