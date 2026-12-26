@@ -127,6 +127,8 @@ impl<'a, P, T> Port<'a, P, T> {
 pub struct Block<'a, B, P, T> {
     /// Id, unique within the diagram.
     pub id: B,
+    /// Name shown to the user, also used as accessibility label.
+    pub name: Cow<'a, str>,
     /// Rectangle as it appears on the canvas, with the orientation already
     /// applied. Rotating a block from right to down swaps its width and
     /// height.
@@ -141,12 +143,14 @@ impl<'a, B, P, T> Block<'a, B, P, T> {
     /// Creates a block.
     pub fn new(
         id: B,
+        name: impl Into<Cow<'a, str>>,
         rect: Rect,
         orientation: Orientation,
         ports: impl IntoIterator<Item = Port<'a, P, T>>,
     ) -> Self {
         Self {
             id,
+            name: name.into(),
             rect,
             orientation,
             ports: ports.into_iter().collect(),
@@ -274,7 +278,7 @@ mod tests {
         ports: Vec<Port<'_, u8, ()>>,
     ) -> Block<'_, u8, u8, ()> {
         let rect = Rect::from_min_size(Point::new(100.0, 200.0), size);
-        Block::new(0, rect, orientation, ports)
+        Block::new(0, "block", rect, orientation, ports)
     }
 
     #[test]

@@ -238,6 +238,7 @@ mod tests {
                 let min = Point::new(100.0 * i as f32, 0.0);
                 Block::new(
                     id,
+                    id,
                     Rect::from_min_size(min, Vec2::new(40.0, 20.0)),
                     Orientation::Right,
                     [
@@ -321,7 +322,9 @@ mod tests {
         model.blocks.push(("gain", Signal::Bool));
         let scene = Scene::new(&model);
         assert_eq!(scene.blocks().len(), 4);
-        assert_eq!(scene.block(&"gain").unwrap().rect, scene.blocks()[0].rect);
+        let found = scene.block(&"gain").unwrap();
+        assert_eq!(found.name, "gain");
+        assert_eq!(found.rect, scene.blocks()[0].rect);
     }
 
     #[test]

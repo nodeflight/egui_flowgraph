@@ -8,10 +8,10 @@
 //! - The application owns the diagram and implements [`Diagram`], which lists
 //!   blocks and wires. [`Scene`] holds the listing of one frame and finds
 //!   blocks and ports by id.
-//! - A [`Block`] has a rectangle, an [`Orientation`] and typed [`Port`]s. The
-//!   rectangle is the one that appears on the canvas. Ports are given in the
-//!   frame of a block that faces right, and [`Block::anchor`] computes where
-//!   they appear.
+//! - A [`Block`] has a name, a rectangle, an [`Orientation`] and typed
+//!   [`Port`]s. The rectangle is the one that appears on the canvas. Ports are
+//!   given in the frame of a block that faces right, and [`Block::anchor`]
+//!   computes where they appear.
 //! - A [`Wire`] connects an output to an input. Each [`Endpoint`] names both
 //!   block and port. The [`Route`] is automatic or holds the corner points
 //!   that the user placed.
@@ -32,6 +32,7 @@
 //!
 //! struct Gain {
 //!     id: u32,
+//!     name: String,
 //!     rect: Rect,
 //!     orientation: Orientation,
 //! }
@@ -60,7 +61,7 @@
 //!                 Port::input("in", "in", 0.5, Signal::Real),
 //!                 Port::output("out", "out", 0.5, Signal::Real),
 //!             ];
-//!             Block::new(gain.id, gain.rect, gain.orientation, ports)
+//!             Block::new(gain.id, &gain.name, gain.rect, gain.orientation, ports)
 //!         })
 //!     }
 //!
@@ -83,6 +84,7 @@
 //! let model = Model {
 //!     gains: vec![Gain {
 //!         id: 1,
+//!         name: "Gain".into(),
 //!         rect: Rect::from_min_size(Point::new(0.0, 0.0), Vec2::new(40.0, 20.0)),
 //!         orientation: Orientation::Left,
 //!     }],
