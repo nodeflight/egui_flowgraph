@@ -10,17 +10,205 @@
 //! - [`Flowgraph`] shows the diagram. It reads the diagram and never changes or
 //!   stores it.
 //! - [`FlowgraphState`] holds the view and the selection. The application keeps
-//!   one value per widget, reads and changes it freely, and may store it with
-//!   the feature `serde`.
+//!   one value per widget, and reads and changes it freely.
 //! - An [`Event`] reports an action of the user, with the ids of the
 //!   application. The application turns it into a change of its model.
-//! - An [`Appearance`] replaces the drawing of blocks, the style of wires, and
-//!   adds decorations such as badges. Colours follow the egui theme.
+//! - An [`Appearance`] replaces the drawing of blocks and the style of wires, and
+//!   adds decorations.
+//! - [`ViewPanel`] and [`ViewControls`] place the buttons for zoom and fit.
 //! - A [`Router`](geom::Router) places the corners of wires.
-//!   [`Flowgraph::router`] replaces the built-in one.
 //!
-//! Canvas coordinates are those of the application. At a zoom of `1.0`, one unit
-//! is one point on the screen, and texts have a height of 12 units.
+//! Canvas coordinates are those of the application, with `y` growing downwards.
+//! At a zoom of `1.0`, one unit is one point on the screen, and names have a
+//! height of 12 units.
+//!
+//! # From the trait to an editor
+//!
+//! An editor has three parts: the `Diagram` implementation, the call of
+//! [`Flowgraph::show`], and a `match` that applies the events. The following code
+//! contains all of them, for blocks with one input and one output.
+//!
+//! ```
+//! use std::collections::BTreeMap;
+//!
+//! use egui_flowgraph::geom::*;
+//! use egui_flowgraph::{Event, Flowgraph, FlowgraphState, egui};
+//!
+//! #[derive(Clone, Copy, PartialEq)]
+//! enum Signal {
+//!     Real,
+//!     Flag,
+//! }
+//!
+//! struct Node {
+//!     name: String,
+//!     rect: Rect,
+//!     orientation: Orientation,
+//!     signal: Signal,
+//! }
+//!
+//! struct Link {
+//!     source: Endpoint<u32, &'static str>,
+//!     target: Endpoint<u32, &'static str>,
+//!     /// Corners that the user placed; empty for an automatic route.
+//!     bends: Vec<Point>,
+//! }
+//!
+//! #[derive(Default)]
+//! struct Model {
+//!     nodes: BTreeMap<u32, Node>,
+//!     links: BTreeMap<u32, Link>,
+//! }
+//!
+//! impl Diagram for Model {
+//!     type BlockId = u32;
+//!     type PortId = &'static str;
+//!     type WireId = u32;
+//!     type PortType = Signal;
+//!
+//!     fn blocks(&self) -> impl Iterator<Item = BlockOf<'_, Self>> {
+//!         self.nodes.iter().map(|(&id, node)| {
+//!             let ports = [
+//!                 Port::input("in", "in", 0.5, node.signal),
+//!                 Port::output("out", "out", 0.5, node.signal),
+//!             ];
+//!             Block::new(id, &node.name, node.rect, node.orientation, ports)
+//!         })
+//!     }
+//!
+//!     fn wires(&self) -> impl Iterator<Item = WireOf<'_, Self>> {
+//!         self.links.iter().map(|(&id, link)| {
+//!             Wire::new(id, link.source, link.target, Route::from_bends(&link.bends))
+//!         })
+//!     }
+//!
+//!     /// Connects equal types, and one wire per input.
+//!     fn can_connect(
+//!         &self,
+//!         source: PortRefOf<'_, Self>,
+//!         target: PortRefOf<'_, Self>,
+//!         replaced: Option<&u32>,
+//!     ) -> bool {
+//!         let end = target.endpoint();
+//!         let mut others = self.links.iter().filter(|(id, _)| Some(*id) != replaced);
+//!         source.port.port_type == target.port.port_type
+//!             && !others.any(|(_, link)| link.target == end)
+//!     }
+//! }
+//!
+//! impl Model {
+//!     fn apply(&mut self, event: Event<u32, &'static str, u32>) {
+//!         match event {
+//!             // The state of the widget holds the selection.
+//!             Event::SelectionChanged => {}
+//!             // Places to show parameters and a menu.
+//!             Event::Open { .. } | Event::ContextMenu { .. } => {}
+//!
+//!             Event::Move { blocks, offset, wires } => {
+//!                 for id in blocks {
+//!                     self.edit(id, |node| node.rect = node.rect.translated(offset));
+//!                 }
+//!                 for (id, link) in &mut self.links {
+//!                     if wires.contains(id) {
+//!                         link.bends.iter_mut().for_each(|bend| *bend = *bend + offset);
+//!                     }
+//!                 }
+//!             }
+//!             Event::Resize { block, rect } => self.edit(block, |node| node.rect = rect),
+//!             Event::Rotate { blocks } => {
+//!                 for id in blocks {
+//!                     self.edit(id, |node| {
+//!                         node.orientation = node.orientation.rotated();
+//!                         node.rect = node.rect.rotated();
+//!                     });
+//!                 }
+//!             }
+//!             Event::Flip { blocks } => {
+//!                 for id in blocks {
+//!                     self.edit(id, |node| node.orientation = node.orientation.flipped());
+//!                 }
+//!             }
+//!             Event::Delete { blocks, wires } => {
+//!                 self.nodes.retain(|id, _| !blocks.contains(id));
+//!                 self.links.retain(|id, link| {
+//!                     let ends = [link.source.block, link.target.block];
+//!                     !wires.contains(id) && !ends.iter().any(|end| blocks.contains(end))
+//!                 });
+//!             }
+//!
+//!             Event::Connect { source, target } => {
+//!                 let id = self.links.last_key_value().map_or(0, |(id, _)| id + 1);
+//!                 let bends = vec![];
+//!                 self.links.insert(id, Link { source, target, bends });
+//!             }
+//!             Event::Reconnect { wire, source, target } => {
+//!                 let bends = vec![];
+//!                 self.links.insert(wire, Link { source, target, bends });
+//!             }
+//!             Event::Disconnect { wire } => {
+//!                 self.links.remove(&wire);
+//!             }
+//!             Event::SetRoute { wire, bends } => self.set_bends(wire, bends),
+//!             Event::ClearRoute { wire } => self.set_bends(wire, vec![]),
+//!         }
+//!     }
+//!
+//!     fn edit(&mut self, id: u32, change: impl FnOnce(&mut Node)) {
+//!         self.nodes.get_mut(&id).map(change);
+//!     }
+//!
+//!     fn set_bends(&mut self, id: u32, bends: Vec<Point>) {
+//!         self.links.get_mut(&id).map(|link| link.bends = bends);
+//!     }
+//! }
+//!
+//! #[derive(Default)]
+//! struct Editor {
+//!     model: Model,
+//!     state: FlowgraphState<u32, &'static str, u32>,
+//! }
+//!
+//! impl Editor {
+//!     fn ui(&mut self, ui: &mut egui::Ui) {
+//!         let output = Flowgraph::new(&self.model, &mut self.state).show(ui);
+//!         for event in output.events {
+//!             self.model.apply(event);
+//!         }
+//!     }
+//! }
+//! #
+//! # let mut editor = Editor::default();
+//! # for (id, signal) in [(1, Signal::Real), (2, Signal::Real), (3, Signal::Flag)] {
+//! #     let corner = Point::new(id as f32 * 140.0, 0.0);
+//! #     editor.model.nodes.insert(id, Node {
+//! #         name: format!("Node {id}"),
+//! #         rect: Rect::from_min_size(corner, Vec2::new(80.0, 40.0)),
+//! #         orientation: Orientation::Right,
+//! #         signal,
+//! #     });
+//! # }
+//! # egui::__run_test_ui(|ui| editor.ui(ui));
+//! # let (source, target) = (Endpoint::new(1, "out"), Endpoint::new(2, "in"));
+//! # editor.model.apply(Event::Connect { source, target });
+//! # editor.model.apply(Event::Rotate { blocks: vec![1] });
+//! # editor.model.apply(Event::Delete { blocks: vec![2], wires: vec![] });
+//! # assert!(editor.model.links.is_empty());
+//! # assert_eq!(editor.model.nodes[&1].orientation, Orientation::Down);
+//! # egui::__run_test_ui(|ui| editor.ui(ui));
+//! ```
+//!
+//! - Ids stay the same as long as the item exists. The selection and a drag in
+//!   progress refer to them.
+//! - Blocks list their ports as for a block that faces right. The orientation
+//!   places them, so rotating and flipping do not change the list.
+//! - [`Port::on_side`](geom::Port::on_side) puts a port on the top or bottom.
+//!   Port names appear from two ports in the same direction upwards.
+//! - An event that the application ignores leaves the diagram as it was. An
+//!   editor without rotation, for example, has an empty arm for it.
+//!
+//! The example `control_loop` in the repository adds undo and redo, custom
+//! symbols, several ports per block, wire decorations, a context menu and a
+//! window with parameters.
 //!
 //! # Gestures and keys
 //!
@@ -55,9 +243,10 @@
 //! - [`Diagram::min_size`](geom::Diagram::min_size) limits the size of a block or
 //!   fixes it.
 //! - A drag at the border of the widget moves the canvas.
-//! - Keys act on the widget under the pointer. They have no effect while another
-//!   widget, such as a text field, has the keyboard focus.
-//!   [`Flowgraph::keys`] switches the keys for editing off.
+//! - Keys act on the widget under the pointer, also while the pointer is on its
+//!   panel with the view controls. They have no effect while another widget has
+//!   the keyboard focus, such as a text field, or a button of the panel after the
+//!   Tab key. [`Flowgraph::keys`] switches the keys for editing off.
 //!
 //! # Events
 //!
@@ -85,85 +274,201 @@
 //! Menus and toolbars create the same events: [`Action::event`] for the actions
 //! that have a key, and the variants of [`Event`] for all others.
 //!
-//! # Example
+//! # Appearance
+//!
+//! Colours follow the egui theme. An [`Appearance`] paints block bodies through a
+//! [`BlockPainter`], chooses the [`WireStyle`] of each wire, and paints on top of
+//! wires through a [`WirePainter`]. Every method has a default.
 //!
 //! ```
-//! use egui_flowgraph::geom::*;
-//! use egui_flowgraph::{Event, Flowgraph, FlowgraphState, egui};
+//! use egui_flowgraph::geom::{Diagram, WireOf};
+//! use egui_flowgraph::{Appearance, Flowgraph, FlowgraphState, WireStyle, egui};
 //!
-//! /// Blocks in a row, each connected to the next. Blocks and wires are
-//! /// identified by their index.
-//! struct Chain {
-//!     names: Vec<String>,
-//! }
+//! /// Dashed wires.
+//! struct Dashed;
 //!
-//! impl Diagram for Chain {
-//!     type BlockId = usize;
-//!     type PortId = &'static str;
-//!     type WireId = usize;
-//!     type PortType = ();
-//!
-//!     fn blocks(&self) -> impl Iterator<Item = BlockOf<'_, Self>> {
-//!         self.names.iter().enumerate().map(|(i, name)| {
-//!             let corner = Point::new(i as f32 * 140.0, 0.0);
-//!             let rect = Rect::from_min_size(corner, Vec2::new(80.0, 40.0));
-//!             let ports = [
-//!                 Port::input("in", "in", 0.5, ()),
-//!                 Port::output("out", "out", 0.5, ()),
-//!             ];
-//!             Block::new(i, name, rect, Orientation::Right, ports)
-//!         })
-//!     }
-//!
-//!     fn wires(&self) -> impl Iterator<Item = WireOf<'_, Self>> {
-//!         (1..self.names.len()).map(|i| {
-//!             let (from, to) = (Endpoint::new(i - 1, "out"), Endpoint::new(i, "in"));
-//!             Wire::new(i, from, to, Route::Automatic)
-//!         })
-//!     }
-//!
-//!     fn can_connect(
-//!         &self,
-//!         _source: PortRefOf<'_, Self>,
-//!         _target: PortRefOf<'_, Self>,
-//!         _replaced: Option<&usize>,
-//!     ) -> bool {
-//!         false
-//!     }
-//! }
-//!
-//! struct App {
-//!     chain: Chain,
-//!     state: FlowgraphState<usize, &'static str, usize>,
-//!     opened: Option<usize>,
-//! }
-//!
-//! impl App {
-//!     fn ui(&mut self, ui: &mut egui::Ui) {
-//!         let output = Flowgraph::new(&self.chain, &mut self.state).show(ui);
-//!         for event in output.events {
-//!             match event {
-//!                 Event::Open { block } => self.opened = Some(block),
-//!                 // Blocks have fixed positions, and wires follow from the order.
-//!                 _ => {}
-//!             }
+//! impl<D: Diagram> Appearance<D> for Dashed {
+//!     fn wire_style(&self, _wire: &WireOf<'_, D>, visuals: &egui::Visuals) -> WireStyle {
+//!         WireStyle {
+//!             dash: vec![6.0, 3.0],
+//!             ..WireStyle::new(visuals)
 //!         }
 //!     }
 //! }
 //!
-//! let mut app = App {
-//!     chain: Chain {
-//!         names: vec!["Source".into(), "Filter".into(), "Sink".into()],
-//!     },
-//!     state: FlowgraphState::default(),
-//!     opened: None,
-//! };
-//! # egui::__run_test_ui(|ui| app.ui(ui));
+//! fn show<D: Diagram>(
+//!     ui: &mut egui::Ui,
+//!     diagram: &D,
+//!     state: &mut FlowgraphState<D::BlockId, D::PortId, D::WireId>,
+//! ) {
+//!     Flowgraph::new(diagram, state).appearance(&Dashed).show(ui);
+//! }
 //! ```
 //!
-//! The example `control_loop` in the repository applies every event, with undo
-//! and redo. It has custom symbols, several port types, wire decorations and a
-//! context menu.
+//! # View controls
+//!
+//! The buttons "Fit", "Zoom out" and "Zoom in" and the zoom level are available in
+//! three ways. The zoom buttons keep the middle of the view in place.
+//!
+//! **Panel over the canvas.** It is there by default, at the bottom right.
+//! [`Flowgraph::view_panel`] takes the settings, and [`Flowgraph::view_buttons`]
+//! replaces the contents of the buttons by other text or by icons. The library
+//! contains no icons. Glyphs of an icon font are text, and images work as in any
+//! egui button.
+//!
+//! ```
+//! # use egui_flowgraph::egui;
+//! use egui_flowgraph::geom::{Corner, Diagram};
+//! use egui_flowgraph::{
+//!     Flowgraph, FlowgraphState, ViewButton, ViewButtons, ViewItems, ViewPanel,
+//! };
+//!
+//! fn show<D: Diagram>(
+//!     ui: &mut egui::Ui,
+//!     diagram: &D,
+//!     state: &mut FlowgraphState<D::BlockId, D::PortId, D::WireId>,
+//! ) {
+//!     let panel = ViewPanel::Shown {
+//!         corner: Corner::TopRight,
+//!         items: ViewItems { percentage: false, ..ViewItems::ALL },
+//!     };
+//!     let buttons = ViewButtons {
+//!         zoom_out: ViewButton::new("Zoom out").content("\u{2212}"),
+//!         zoom_in: ViewButton::new("Zoom in").content("+"),
+//!         ..Default::default()
+//!     };
+//!     Flowgraph::new(diagram, state)
+//!         .view_panel(panel)
+//!         .view_buttons(&buttons)
+//!         .show(ui);
+//! }
+//! ```
+//!
+//! **Toolbar of the application.** [`ViewControls`] adds the same buttons to any
+//! [`Ui`](egui::Ui), and [`ViewPanel::Hidden`] removes the panel.
+//!
+//! ```
+//! # use egui_flowgraph::egui;
+//! use egui_flowgraph::geom::Diagram;
+//! use egui_flowgraph::{Flowgraph, FlowgraphState, ViewControls, ViewPanel};
+//!
+//! fn show<D: Diagram>(
+//!     ui: &mut egui::Ui,
+//!     diagram: &D,
+//!     state: &mut FlowgraphState<D::BlockId, D::PortId, D::WireId>,
+//! ) {
+//!     ui.horizontal(|ui| ViewControls::new(&mut state.viewport).show(ui));
+//!     Flowgraph::new(diagram, state).view_panel(ViewPanel::Hidden).show(ui);
+//! }
+//! ```
+//!
+//! **Own buttons, menus and keys.** The application sets
+//! [`FlowgraphState::viewport`]. The next frame shows the new view.
+//!
+//! ```
+//! # use egui_flowgraph::egui;
+//! use egui_flowgraph::{FlowgraphState, Viewport};
+//!
+//! fn menu<B, P, W>(ui: &mut egui::Ui, state: &mut FlowgraphState<B, P, W>) {
+//!     if ui.button("Show all").clicked() {
+//!         state.viewport = Viewport::Fit;
+//!     }
+//!     if ui.button("Double size").clicked()
+//!         && let Viewport::View(view) = state.viewport
+//!     {
+//!         state.viewport = Viewport::View(view.zoomed(2.0, view.center()));
+//!     }
+//! }
+//! ```
+//!
+//! # Replacing the router
+//!
+//! [`SimpleRouter`](geom::SimpleRouter) picks the best of a few shapes per wire. It
+//! does not see other wires, so wires of different outputs can lie on top of each
+//! other, and in a crowded diagram a wire can cross a block. An implementation of
+//! [`Router`](geom::Router) replaces it:
+//!
+//! ```
+//! # use egui_flowgraph::egui;
+//! use egui_flowgraph::geom::{Diagram, Point, RouteRequest, Router};
+//! use egui_flowgraph::{Flowgraph, FlowgraphState};
+//!
+//! /// Leads every wire along a line above all blocks.
+//! struct Above;
+//!
+//! impl Router for Above {
+//!     fn route(&self, request: &RouteRequest<'_>) -> Vec<Point> {
+//!         let tops = request.obstacles.iter().map(|block| block.min().y);
+//!         let y = tops.fold(f32::INFINITY, f32::min) - 2.0 * self.stub();
+//!         let (from, to) = (request.source, request.target);
+//!         let start = from.position + from.normal() * self.stub();
+//!         let end = to.position + to.normal() * self.stub();
+//!         vec![Point::new(start.x, y), Point::new(end.x, y)]
+//!     }
+//! }
+//!
+//! fn show<D: Diagram>(
+//!     ui: &mut egui::Ui,
+//!     diagram: &D,
+//!     state: &mut FlowgraphState<D::BlockId, D::PortId, D::WireId>,
+//! ) {
+//!     Flowgraph::new(diagram, state).router(&Above).show(ui);
+//! }
+//! ```
+//!
+//! - The router returns corner points and cannot move blocks.
+//! - The result need not be orthogonal: the library inserts the missing corners.
+//! - Wires with bends placed by the user do not reach the router.
+//! - Routes are cached. A router with settings returns a hash of them from
+//!   [`Router::cache_key`](geom::Router::cache_key).
+//!
+//! # SVG export
+//!
+//! [`geom::render_svg`] draws the same diagram without a window. With the router
+//! of the widget, the wires take the same routes. Symbols and wire styles come
+//! from an [`SvgStyle`](geom::SvgStyle), because an [`Appearance`] paints with
+//! egui.
+//!
+//! ```
+//! use egui_flowgraph::geom::{DefaultStyle, Diagram, Scene, SimpleRouter, render_svg};
+//!
+//! fn export<D: Diagram>(diagram: &D) -> String {
+//!     render_svg(&Scene::new(diagram), &SimpleRouter::default(), &DefaultStyle)
+//! }
+//! ```
+//!
+//! A command-line tool depends on `egui_flowgraph_geom` alone and does not build
+//! egui.
+//!
+//! # Storing with serde
+//!
+//! The feature `serde` implements `Serialize` and `Deserialize` for:
+//!
+//! - [`FlowgraphState`], with the view and the selection. The ids of blocks and
+//!   wires have to implement the traits as well.
+//! - [`ViewPanel`] and [`ViewItems`], the settings of the view controls.
+//! - The types in [`geom`] that an application stores with its model, such as
+//!   [`Point`](geom::Point), [`Rect`](geom::Rect),
+//!   [`Orientation`](geom::Orientation) and [`Endpoint`](geom::Endpoint).
+//!
+//! ```
+//! # #[cfg(feature = "serde")]
+//! # fn main() -> Result<(), serde_json::Error> {
+//! use egui_flowgraph::{FlowgraphState, View, ViewPanel, Viewport, geom::Point};
+//!
+//! let mut state = FlowgraphState::<u32, u8, u32>::default();
+//! state.viewport = Viewport::View(View::new(Point::new(120.0, 40.0), 1.5));
+//! let text = serde_json::to_string(&(&state, ViewPanel::Hidden))?;
+//!
+//! type Stored = (FlowgraphState<u32, u8, u32>, ViewPanel);
+//! let (loaded, panel): Stored = serde_json::from_str(&text)?;
+//! assert_eq!(loaded.viewport, state.viewport);
+//! assert_eq!(panel, ViewPanel::Hidden);
+//! # Ok(())
+//! # }
+//! # #[cfg(not(feature = "serde"))]
+//! # fn main() {}
+//! ```
 //!
 //! # Layout
 //!
