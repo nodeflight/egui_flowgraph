@@ -25,7 +25,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: cargo +stable fmt --all --check
-      - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo +stable clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   test:
     name: Tests
@@ -40,7 +40,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
-      - run: cargo +stable test --workspace --locked
+      - run: cargo +stable test --workspace --all-features --locked
+      - name: Upload images of failed snapshot tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapshot-differences
+          path: |
+            **/tests/snapshots/*.new.png
+            **/tests/snapshots/*.diff.png
+          if-no-files-found: ignore
 
   docs:
     name: Documentation
@@ -52,7 +61,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
-      - run: cargo +stable doc --workspace --no-deps --locked
+      - run: cargo +stable doc --workspace --no-deps --all-features --locked
 
   msrv:
     name: Build on Rust 1.95
