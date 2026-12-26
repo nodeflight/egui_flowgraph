@@ -16,3 +16,11 @@ which share one version number. The format follows
   route cache `Routes`.
 - `egui_flowgraph_geom`: junctions of wires from the same output, hit testing,
   marquee selection, snapping to blocks and grid, and SVG export.
+- `egui_flowgraph_geom`: diagram bounds, points along a path, and rerouting when
+  the application replaces the router.
+- `egui_flowgraph`: widget `Flowgraph` with pan, zoom, selection, marquee, and
+  events for selection, double-click and context menu.
+- `egui_flowgraph`: `Appearance` for custom block symbols, wire styles and wire
+  decorations.
+- Feature `serde` in both crates, for the view state and for the types that an
+  application stores with its model.
