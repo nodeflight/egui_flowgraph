@@ -18,8 +18,8 @@ use crate::{Anchor, Diagram, Path, Point, Rect, Route, RouteRequest, Router, Sce
 ///   next `update` routes all automatic wires again.
 ///
 /// Both return the number of wires they routed, which is zero for an unchanged
-/// scene. Call [`clear`](Routes::clear) after replacing the router or changing
-/// its settings.
+/// scene. Both route every wire again when the router is replaced, which they
+/// detect by [`Router::cache_key`] and [`Router::stub`].
 ///
 /// Wires with a missing end or a position that is not finite have no path.
 ///
@@ -45,8 +45,16 @@ pub struct Routes<W> {
 struct Basis {
     /// Rectangles of the blocks with finite coordinates.
     obstacles: Vec<Rect>,
-    stub: f32,
+    router: RouterKey,
     freshness: Freshness,
+}
+
+/// Identifies a router and its settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RouterKey {
+    cache_key: u64,
+    /// Bits of the stub length, because a NaN never equals itself.
+    stub: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -163,9 +171,11 @@ impl<W: Clone + Eq + Hash> Routes<W> {
             .filter(Rect::is_finite)
             .collect();
 
-        // Compares bits, because a NaN stub never equals itself.
-        self.basis
-            .take_if(|basis| basis.stub.to_bits() != stub.to_bits());
+        let key = RouterKey {
+            cache_key: router.cache_key(),
+            stub: stub.to_bits(),
+        };
+        self.basis.take_if(|basis| basis.router != key);
         let (affected, freshness) = match &self.basis {
             None => {
                 self.wires.clear();
@@ -217,7 +227,7 @@ impl<W: Clone + Eq + Hash> Routes<W> {
             .collect();
         self.basis = Some(Basis {
             obstacles,
-            stub,
+            router: key,
             freshness,
         });
         routed
@@ -425,6 +435,42 @@ mod tests {
         assert_eq!(update(&mut routes, &diagram), 0);
         diagram.move_block(other, Vec2::new(5.0, 0.0));
         assert_eq!(update(&mut routes, &diagram), 0);
+    }
+
+    /// Turns once at a fraction of the distance.
+    struct Turn(f32);
+
+    impl Router for Turn {
+        fn route(&self, request: &RouteRequest<'_>) -> Vec<Point> {
+            let (from, to) = (request.source.position, request.target.position);
+            let x = from.x + (to.x - from.x) * self.0;
+            vec![Point::new(x, from.y), Point::new(x, to.y)]
+        }
+
+        fn cache_key(&self) -> u64 {
+            self.0.to_bits().into()
+        }
+    }
+
+    #[test]
+    fn replaced_router_routes_everything() {
+        struct Direct;
+        impl Router for Direct {
+            fn route(&self, _: &RouteRequest<'_>) -> Vec<Point> {
+                vec![]
+            }
+        }
+
+        let diagram = chain(4);
+        let scene = Scene::new(&diagram);
+        let mut routes = Routes::new();
+        let routers: [&dyn Router; 4] =
+            [&SimpleRouter::default(), &Direct, &Turn(0.5), &Turn(0.25)];
+        for router in routers {
+            assert_eq!(routes.update(&scene, router), 3);
+            assert_eq!(routes.update(&scene, router), 0);
+        }
+        assert_eq!(routes.update_during_drag(&scene, routers[0]), 3);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Replaceable placement of the corners of automatic wires.
 
 use std::cmp::Ordering;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::path::{direction, midpoint, positive_stub, push_simplified};
 use crate::{Anchor, Path, Point, Rect};
@@ -60,8 +61,9 @@ pub trait Router {
     /// The result passes through [`Path::through`], which adds corners where
     /// it is not orthogonal or does not follow the normals of the ports.
     ///
-    /// The result must depend only on `request`: routes are cached until the
-    /// request or [`stub`](Router::stub) changes.
+    /// The result must depend only on `request` and on settings that
+    /// [`cache_key`](Router::cache_key) covers: routes are cached until the
+    /// request, the key or [`stub`](Router::stub) changes.
     fn route(&self, request: &RouteRequest<'_>) -> Vec<Point>;
 
     /// Returns the length of the straight piece at each port.
@@ -70,6 +72,17 @@ pub trait Router {
     /// wires within this distance of the block are rerouted.
     fn stub(&self) -> f32 {
         DEFAULT_STUB
+    }
+
+    /// Returns a number that differs between routers with different results.
+    ///
+    /// [`Routes`](crate::Routes) routes all wires again when it changes. The
+    /// default differs between types. A router with settings other than the
+    /// stub length returns a hash of them.
+    fn cache_key(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        std::any::type_name::<Self>().hash(&mut hasher);
+        hasher.finish()
     }
 }
 
