@@ -6,3 +6,8 @@ which share one version number. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Added
+
+- `egui_flowgraph_geom`: model trait `Diagram`, port geometry for blocks in
+  four orientations, and lookup of blocks and ports by id through `Scene`.

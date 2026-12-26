@@ -2,3 +2,114 @@
 //!
 //! The crate has no dependencies, so programs without a GUI can use it. The
 //! egui widget is in the `egui_flowgraph` crate.
+//!
+//! # Concepts
+//!
+//! - The application owns the diagram and implements [`Diagram`], which lists
+//!   blocks and wires. [`Scene`] holds the listing of one frame and finds
+//!   blocks and ports by id.
+//! - A [`Block`] has a rectangle, an [`Orientation`] and typed [`Port`]s. The
+//!   rectangle is the one that appears on the canvas. Ports are given in the
+//!   frame of a block that faces right, and [`Block::anchor`] computes where
+//!   they appear.
+//! - A [`Wire`] connects an output to an input. Each [`Endpoint`] names both
+//!   block and port. The [`Route`] is automatic or holds the corner points
+//!   that the user placed.
+//! - [`Diagram::can_connect`] decides which ports connect.
+//!
+//! Coordinates are `f32` in units of the application, with `y` growing
+//! downwards.
+//!
+//! # Example
+//!
+//! ```
+//! use egui_flowgraph_geom::*;
+//!
+//! #[derive(Clone, Copy, PartialEq)]
+//! enum Signal {
+//!     Real,
+//! }
+//!
+//! struct Gain {
+//!     id: u32,
+//!     rect: Rect,
+//!     orientation: Orientation,
+//! }
+//!
+//! struct Link {
+//!     id: u32,
+//!     from: Endpoint<u32, &'static str>,
+//!     to: Endpoint<u32, &'static str>,
+//!     bends: Vec<Point>,
+//! }
+//!
+//! struct Model {
+//!     gains: Vec<Gain>,
+//!     links: Vec<Link>,
+//! }
+//!
+//! impl Diagram for Model {
+//!     type BlockId = u32;
+//!     type PortId = &'static str;
+//!     type WireId = u32;
+//!     type PortType = Signal;
+//!
+//!     fn blocks(&self) -> impl Iterator<Item = BlockOf<'_, Self>> {
+//!         self.gains.iter().map(|gain| {
+//!             let ports = [
+//!                 Port::input("in", "in", 0.5, Signal::Real),
+//!                 Port::output("out", "out", 0.5, Signal::Real),
+//!             ];
+//!             Block::new(gain.id, gain.rect, gain.orientation, ports)
+//!         })
+//!     }
+//!
+//!     fn wires(&self) -> impl Iterator<Item = WireOf<'_, Self>> {
+//!         self.links
+//!             .iter()
+//!             .map(|link| Wire::new(link.id, link.from, link.to, Route::from_bends(&link.bends)))
+//!     }
+//!
+//!     fn can_connect(
+//!         &self,
+//!         source: PortRefOf<'_, Self>,
+//!         target: PortRefOf<'_, Self>,
+//!         _replaced: Option<&u32>,
+//!     ) -> bool {
+//!         source.port.port_type == target.port.port_type
+//!     }
+//! }
+//!
+//! let model = Model {
+//!     gains: vec![Gain {
+//!         id: 1,
+//!         rect: Rect::from_min_size(Point::new(0.0, 0.0), Vec2::new(40.0, 20.0)),
+//!         orientation: Orientation::Left,
+//!     }],
+//!     links: vec![Link {
+//!         id: 1,
+//!         from: Endpoint::new(1, "out"),
+//!         to: Endpoint::new(1, "in"),
+//!         bends: vec![],
+//!     }],
+//! };
+//!
+//! let scene = Scene::new(&model);
+//! let output = scene.anchor(&scene.wires()[0].source)?;
+//! assert_eq!(output.position, Point::new(0.0, 10.0));
+//! assert_eq!(output.side, Side::Left);
+//! # Ok::<(), EndpointError<u32, &'static str>>(())
+//! ```
+
+mod model;
+mod orientation;
+mod scene;
+mod shape;
+
+pub use model::{
+    Bends, Block, BlockOf, Diagram, Direction, Endpoint, EndpointOf, Port, PortRefOf, Route, Wire,
+    WireOf,
+};
+pub use orientation::{Orientation, Side};
+pub use scene::{Anchor, Connection, EndpointError, PortRef, Scene};
+pub use shape::{Point, Rect, Vec2};
