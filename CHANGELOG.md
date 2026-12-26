@@ -11,3 +11,8 @@ which share one version number. The format follows
 
 - `egui_flowgraph_geom`: model trait `Diagram`, port geometry for blocks in
   four orientations, and lookup of blocks and ports by id through `Scene`.
+- `egui_flowgraph_geom`: replaceable `Router` with the built-in
+  `SimpleRouter`, manual bends and segment dragging through `Path`, and the
+  route cache `Routes`.
+- `egui_flowgraph_geom`: junctions of wires from the same output, hit testing,
+  marquee selection, snapping to blocks and grid, and SVG export.
