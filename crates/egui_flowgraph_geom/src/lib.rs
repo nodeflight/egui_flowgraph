@@ -27,6 +27,7 @@
 //! - [`hit_test`] returns the item at a point, [`nearest_port`] a port near it,
 //!   and [`enclosed`] the items inside a rectangle. [`bounds`] returns the
 //!   rectangle around the diagram.
+//! - [`wires_between`] returns the wires that can be copied with a set of blocks.
 //! - [`Snapping`] aligns dragged rectangles with other blocks and a grid.
 //! - [`Scene::set_rect`], [`Scene::set_route`] and [`Scene::take_wire`] change
 //!   the listing of one frame, to preview an edit before the application applies
@@ -150,7 +151,7 @@ pub use junctions::{Junction, Stroke, Trunks};
 pub use maze::MazeRouter;
 pub use model::{
     Bends, Block, BlockOf, DEFAULT_MIN_SIZE, Diagram, Direction, Endpoint, EndpointOf, Port,
-    PortNames, PortRefOf, Route, Wire, WireOf,
+    PortNames, PortRefOf, Route, Wire, WireOf, wires_between,
 };
 pub use names::{PortName, TextAlign, TextDirection, TextPlace};
 pub use orientation::{Orientation, Side};

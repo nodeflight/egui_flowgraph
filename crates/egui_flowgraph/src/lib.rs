@@ -136,6 +136,10 @@
 //!                 });
 //!             }
 //!
+//!             // An editor without a clipboard, see "Copy and paste".
+//!             Event::Copy { .. } | Event::Cut { .. } => {}
+//!             Event::Duplicate { .. } | Event::Paste { .. } => {}
+//!
 //!             Event::Connect { source, target } => {
 //!                 let id = self.links.last_key_value().map_or(0, |(id, _)| id + 1);
 //!                 let bends = vec![];
@@ -218,9 +222,9 @@
 //! - An event that the application ignores leaves the diagram as it was. An
 //!   editor without rotation, for example, has an empty arm for it.
 //!
-//! The example `control_loop` in the repository adds undo and redo, custom
-//! symbols, several ports per block, wire decorations, a context menu and a
-//! window with parameters.
+//! The example `control_loop` in the repository adds undo and redo, copy
+//! and paste, custom symbols, several ports per block, wire decorations, a context
+//! menu and a window with parameters.
 //!
 //! # Gestures and keys
 //!
@@ -240,6 +244,9 @@
 //! | Right-click | Asks for a context menu |
 //! | R, F | Rotates or flips the selected blocks |
 //! | Delete, Backspace | Deletes the selection |
+//! | Ctrl + C, Ctrl + X | Copies or cuts the selected blocks and the wires between them |
+//! | Ctrl + V | Pastes at the pointer |
+//! | Ctrl + D | Duplicates the selected blocks and the wires between them |
 //! | Alt during a drag | Switches snapping off |
 //! | Escape during a drag | Cancels the drag |
 //! | Middle drag, Space + drag, scroll | Moves the canvas |
@@ -258,7 +265,8 @@
 //! - Keys act on the widget under the pointer, also while the pointer is on its
 //!   panel with the view controls. They have no effect while another widget has
 //!   the keyboard focus, such as a text field, or a button of the panel after the
-//!   Tab key. [`Flowgraph::keys`] switches the keys for editing off.
+//!   Tab key. This includes the shortcuts for copy, cut and paste.
+//!   [`Flowgraph::keys`] switches the keys for editing off.
 //!
 //! # Events
 //!
@@ -277,6 +285,10 @@
 //! | [`Rotate`](Event::Rotate) | Applies [`Orientation::rotated`](geom::Orientation::rotated) and [`Rect::rotated`](geom::Rect::rotated) to each block |
 //! | [`Flip`](Event::Flip) | Applies [`Orientation::flipped`](geom::Orientation::flipped) to each block |
 //! | [`Delete`](Event::Delete) | Removes the blocks and wires, and all other wires of the blocks |
+//! | [`Copy`](Event::Copy) | Writes the blocks and wires as text to the clipboard |
+//! | [`Cut`](Event::Cut) | Does the same, and removes the blocks and the selected wires as for `Delete` |
+//! | [`Duplicate`](Event::Duplicate) | Adds copies of the blocks and wires at a small offset |
+//! | [`Paste`](Event::Paste) | Adds the items that the text describes at the position |
 //! | [`Connect`](Event::Connect) | Adds a wire |
 //! | [`Reconnect`](Event::Reconnect) | Changes the ends of the wire and removes its bends |
 //! | [`Disconnect`](Event::Disconnect) | Removes the wire |
@@ -285,6 +297,24 @@
 //!
 //! Menus and toolbars create the same events: [`Action::event`] for the actions
 //! that have a key, and the variants of [`Event`] for all others.
+//!
+//! # Copy and paste
+//!
+//! The application owns the contents of the clipboard and their format. The widget
+//! reports the ids to copy, and the text and the position of a paste.
+//!
+//! - [`Copy`](Event::Copy), [`Cut`](Event::Cut) and
+//!   [`Duplicate`](Event::Duplicate) list all wires between the selected blocks,
+//!   selected or not. Without a selected block, there is no event.
+//!   [`geom::wires_between`] finds the same wires for any set of blocks.
+//! - The application writes the items as text with
+//!   [`Context::copy_text`](egui::Context::copy_text). egui reports a paste only if
+//!   the system clipboard contains text. With a clipboard inside the application,
+//!   pastes would be missing.
+//! - A pasted text can come from any program, so the application ignores text in
+//!   another format.
+//! - Pasted blocks and wires get new ids. Their bends move by the same offset as
+//!   the blocks.
 //!
 //! # Manual bends
 //!

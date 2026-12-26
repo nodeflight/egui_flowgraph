@@ -103,8 +103,8 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
         self
     }
 
-    /// Sets whether the keys R, F, Delete and Backspace act on the selection,
-    /// which they do by default.
+    /// Sets whether the keys R, F, Delete, Backspace and Ctrl+D and the
+    /// shortcuts for copy, cut and paste give events, which they do by default.
     ///
     /// They act on the widget under the pointer while no widget has the keyboard
     /// focus. An application with other keys turns this off and creates the

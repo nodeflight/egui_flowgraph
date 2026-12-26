@@ -13,6 +13,8 @@ can move.
 
 - **Editing:** move, resize, rotate, flip, connect, reconnect and delete, with a
   preview during the drag and one event per action, which suits undo.
+- **Copy, cut, paste and duplicate** as events that list the blocks and the wires
+  between them. The application chooses the text format of the clipboard.
 - **Wires:** automatic orthogonal routes, segments that the user drags into
   place, and junction dots where wires from one output separate. A wire drops
   bends that a moved block makes obsolete.

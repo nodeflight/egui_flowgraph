@@ -1,15 +1,19 @@
 //! Window with the diagram, a toolbar and the parameters of an opened block.
 
+mod clipboard;
 mod history;
 pub mod model;
 mod symbols;
 
-use egui_flowgraph::geom::{DEFAULT_STUB, Endpoint, Hit, Scene};
-use egui_flowgraph::{Action, Event, Flowgraph, FlowgraphState, Viewport, egui};
+use egui_flowgraph::geom::{DEFAULT_STUB, Endpoint, Hit, Scene, Vec2};
+use egui_flowgraph::{Action, Event, Flowgraph, FlowgraphState, Selection, Viewport, egui};
 
 use history::{Change, History};
 use model::{BlockId, ControlLoop, Kind, PortId, WireId};
 use symbols::Symbols;
+
+/// Distance between a block and its duplicate, one step of the grid.
+const DUPLICATE_OFFSET: Vec2 = Vec2::new(20.0, 20.0);
 
 /// The application owns the model and the state of the widget.
 pub struct App {
@@ -57,14 +61,14 @@ impl App {
             .appearance(&symbols)
             .show(ui);
         for event in output.events {
-            self.apply(event);
+            self.apply(ui.ctx(), event);
         }
         output.response.context_menu(|ui| self.context_menu(ui));
     }
 
     /// Turns an action of the user into a change of the application. Each change
     /// of the model is one undo step.
-    fn apply(&mut self, event: Event<BlockId, PortId, WireId>) {
+    fn apply(&mut self, ctx: &egui::Context, event: Event<BlockId, PortId, WireId>) {
         match event {
             // The state holds the selection, and the toolbar reads it there.
             Event::SelectionChanged => {}
@@ -91,6 +95,27 @@ impl App {
             Event::Flip { blocks } => self.turn(|model| model.flip(&blocks)),
             Event::Delete { blocks, wires } => self.change(|model| model.remove(&blocks, &wires)),
 
+            Event::Copy { blocks, wires } => self.copy(ctx, &blocks, &wires),
+            Event::Cut {
+                blocks,
+                wires,
+                selected_wires,
+            } => {
+                self.copy(ctx, &blocks, &wires);
+                self.change(|model| model.remove(&blocks, &selected_wires));
+            }
+            Event::Duplicate { blocks, wires } => {
+                self.insert(self.model.part(&blocks, &wires), DUPLICATE_OFFSET);
+            }
+            // Text of other programs is ignored.
+            Event::Paste { text, position } => {
+                if let Some(part) = clipboard::parse(&text)
+                    && let Some(center) = part.center()
+                {
+                    self.insert(part, position - center);
+                }
+            }
+
             Event::Connect { source, target } => self.change(|model| model.connect(source, target)),
             Event::Reconnect {
                 wire,
@@ -107,6 +132,17 @@ impl App {
     fn change<R>(&mut self, change: impl FnOnce(&mut ControlLoop) -> R) {
         self.history.record(Change::Command, self.model.clone());
         change(&mut self.model);
+    }
+
+    fn copy(&self, ctx: &egui::Context, blocks: &[BlockId], wires: &[WireId]) {
+        ctx.copy_text(clipboard::text(&self.model.part(blocks, wires)));
+    }
+
+    /// Adds copied elements and links as one undo step, and selects the elements.
+    fn insert(&mut self, part: ControlLoop, offset: Vec2) {
+        self.history.record(Change::Command, self.model.clone());
+        let blocks = self.model.insert(part, offset);
+        self.state.selection = Selection::new(blocks, []);
     }
 
     /// Changes the orientation of blocks, and removes the bends that this makes
@@ -151,14 +187,17 @@ impl App {
         for (label, action) in [
             ("Rotate", Action::Rotate),
             ("Flip", Action::Flip),
+            ("Cut", Action::Cut),
+            ("Copy", Action::Copy),
+            ("Duplicate", Action::Duplicate),
             ("Delete", Action::Delete),
         ] {
-            let event = action.event(&self.state.selection);
+            let event = action.event(&self.model, &self.state.selection);
             let button = ui.add_enabled(event.is_some(), egui::Button::new(label));
             if button.clicked()
                 && let Some(event) = event
             {
-                self.apply(event);
+                self.apply(ui.ctx(), event);
             }
         }
     }
@@ -184,7 +223,7 @@ impl App {
                 let has_bends = self.model.has_bends(wire);
                 let button = egui::Button::new("Route automatically");
                 if ui.add_enabled(has_bends, button).clicked() {
-                    self.apply(Event::ClearRoute { wire });
+                    self.apply(ui.ctx(), Event::ClearRoute { wire });
                 }
                 ui.separator();
                 self.action_buttons(ui);

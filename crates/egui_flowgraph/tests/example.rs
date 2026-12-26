@@ -4,7 +4,9 @@
 mod app;
 mod common;
 
-use egui_flowgraph::egui::{Key, Modifiers, PointerButton, Pos2, Theme, vec2};
+use egui_flowgraph::egui::{
+    Event as Input, Key, Modifiers, OutputCommand, PointerButton, Pos2, Theme, vec2,
+};
 use egui_flowgraph::geom::{self, Endpoint, Orientation, Point, Rect};
 use egui_flowgraph::{Selection, Viewport};
 use egui_kittest::Harness;
@@ -144,6 +146,126 @@ fn context_menu_changes_the_model() {
     assert!(h.state().model.element(6).is_none());
     assert_eq!(h.state().model.links.len(), 6);
     assert!(h.query_by_label("Sensor").is_none());
+}
+
+/// Returns a position on empty canvas.
+fn above_the_plant(h: &Harness<'_, App>) -> Pos2 {
+    h.get_by_label("Plant").rect().center_top() - vec2(0.0, 20.0)
+}
+
+/// Sends the input over empty canvas in one frame, and returns the copied text.
+fn send(h: &mut Harness<'_, App>, input: Input) -> Option<String> {
+    h.hover_at(above_the_plant(h));
+    h.run();
+    h.event(input);
+    h.step();
+    let commands = h.output().platform_output.commands.iter();
+    let mut copied = commands.filter_map(|command| match command {
+        OutputCommand::CopyText(text) => Some(text.clone()),
+        _ => None,
+    });
+    let copied = copied.next_back();
+    h.run();
+    copied
+}
+
+fn undo(h: &mut Harness<'_, App>) {
+    h.get_by_label("Undo").click();
+    h.run();
+}
+
+#[test]
+fn cut_and_paste_are_one_undo_step_each() {
+    let mut h = harness(Theme::Light);
+    // The setpoint has a parameter, the feedback wire a delay and bends.
+    let bends = vec![Point::new(470.0, 300.0), Point::new(170.0, 300.0)];
+    h.state_mut().model.set_bends(7, bends);
+    let original = h.state().model.clone();
+    h.state_mut().state.selection = Selection::new([0, 1, 6], []);
+    let copied = send(&mut h, Input::Copy).expect("the selection is copied");
+    assert_eq!(h.state().model, original);
+
+    let cut = send(&mut h, Input::Cut);
+    assert_eq!(cut.as_ref(), Some(&copied));
+    let after_cut = h.state().model.clone();
+    assert_eq!(after_cut.elements.len(), 5);
+    assert_eq!(after_cut.links.len(), 4);
+
+    send(&mut h, Input::Paste(copied));
+    let model = &h.state().model;
+    let pasted = &model.elements[5..];
+    let offset = pasted[0].rect.min() - original.elements[0].rect.min();
+    for (new, old) in pasted.iter().zip([0, 1, 6]) {
+        let old = original.element(old).unwrap();
+        assert!(after_cut.element(new.id).is_none());
+        assert_eq!((&new.name, &new.kind), (&old.name, &old.kind));
+        assert_eq!(new.orientation, old.orientation);
+        let distance = new.rect.center() - (old.rect.center() + offset);
+        assert!(distance.x.abs() < 0.01 && distance.y.abs() < 0.01);
+    }
+    let [setpoint, feedback] = &model.links[4..] else {
+        panic!("two wires connect the copied blocks");
+    };
+    assert_eq!(setpoint.from, Endpoint::new(pasted[0].id, "out"));
+    assert_eq!(setpoint.to, Endpoint::new(pasted[1].id, "plus"));
+    assert_eq!(feedback.from, Endpoint::new(pasted[2].id, "out"));
+    assert_eq!(feedback.to, Endpoint::new(pasted[1].id, "minus"));
+    assert!(feedback.delayed && !setpoint.delayed);
+    assert_eq!(feedback.bends[0], Point::new(470.0, 300.0) + offset);
+    let selected = Selection::new(pasted.iter().map(|e| e.id), []);
+    assert_eq!(h.state().state.selection, selected);
+
+    undo(&mut h);
+    assert_eq!(h.state().model, after_cut);
+    undo(&mut h);
+    assert_eq!(h.state().model, original);
+}
+
+#[test]
+fn duplicate_is_one_undo_step() {
+    let mut h = harness(Theme::Light);
+    let original = h.state().model.clone();
+    h.get_by_label("Sensor").click_secondary();
+    h.run();
+    h.get_by_label("Duplicate").click();
+    h.run();
+    let model = &h.state().model;
+    assert_eq!(model.links, original.links);
+    let copy = model.elements.last().unwrap();
+    let sensor = original.element(6).unwrap();
+    let offset = geom::Vec2::new(20.0, 20.0);
+    assert_eq!(copy.rect, sensor.rect.translated(offset));
+    assert_eq!(h.state().state.selection, Selection::new([copy.id], []));
+    undo(&mut h);
+    assert_eq!(h.state().model, original);
+}
+
+#[test]
+fn text_of_other_programs_is_ignored() {
+    let mut h = harness(Theme::Light);
+    let original = h.state().model.clone();
+    let header = "control_loop diagram";
+    let block = "block\t1\tPlant\t0\t0\t90\t50\tRight\tPasted";
+    for text in [
+        "Plant".to_owned(),
+        block.to_owned(),
+        header.to_owned(),
+        format!("{header}\n{block}\nnote"),
+        format!("{header}\n{block}\n{block}"),
+        format!("{header}\n{}", block.replace("90", "NaN")),
+        format!("{header}\n{}", block.replace("Right", "Aside")),
+        format!("{header}\n{block}\nwire\t1\tout\t2\tin\tfalse"),
+        format!("{header}\n{block}\nwire\t1\tin\t1\tout\tfalse"),
+    ] {
+        send(&mut h, Input::Paste(text.clone()));
+        assert_eq!(h.state().model, original, "{text}");
+    }
+    // No undo step either.
+    undo(&mut h);
+    assert_eq!(h.state().model, original);
+    send(&mut h, Input::Paste(format!("{header}\n{block}")));
+    let pasted = h.get_by_label("Pasted").rect().center();
+    assert!(pasted.distance(above_the_plant(&h)) < 0.1);
 }
 
 /// Ids of the block `Reset` and of its wire to the integrator.

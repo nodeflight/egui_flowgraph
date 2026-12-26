@@ -146,6 +146,8 @@ impl Model {
                     !wires.contains(&link.id) && !ends.iter().any(|end| blocks.contains(end))
                 });
             }
+            Event::Copy { .. } | Event::Cut { .. } => {}
+            Event::Duplicate { .. } | Event::Paste { .. } => {}
             Event::Connect { source, target } => self.links.push(Link {
                 id: 100,
                 source,
@@ -251,6 +253,8 @@ struct Pane {
     text: String,
     visible: bool,
     keys: bool,
+    /// Presses of the D key that the widget left in the input.
+    unused_d: usize,
     router: Box<dyn Router>,
 }
 
@@ -268,6 +272,7 @@ impl Pane {
             text: String::new(),
             visible: true,
             keys: true,
+            unused_d: 0,
             // Its routes do not depend on the way of a drag, so a preview equals the
             // result exactly.
             router: Box::new(SimpleRouter::default()),
@@ -287,6 +292,7 @@ impl Pane {
             .router(&*self.router)
             .keys(self.keys)
             .show(ui);
+        self.unused_d += ui.input(|i| i.num_presses(Key::D));
         self.picture = camera.0.into_inner();
         self.transform = output.transform;
         for event in output.events {
@@ -773,10 +779,11 @@ fn keys_act_on_the_selection() {
 #[test]
 fn keys_are_left_to_others() {
     let press_all = |h: &mut Test, modifiers| {
-        for key in [Key::R, Key::F, Key::Delete, Key::Backspace] {
+        for key in [Key::R, Key::F, Key::Delete, Key::Backspace, Key::D] {
             h.key_press_modifiers(modifiers, key);
             h.run();
         }
+        assert_eq!(std::mem::take(&mut h.state_mut().unused_d), 1);
         assert!(h.state().events.is_empty(), "{:?}", h.state().events);
     };
     let mut h = harness();
@@ -787,7 +794,12 @@ fn keys_are_left_to_others() {
     h.hover_at(Pos2::new(5.0, 5.0));
     press_all(&mut h, Modifiers::NONE);
     h.hover_at(over);
-    press_all(&mut h, Modifiers::COMMAND);
+    press_all(&mut h, Modifiers::COMMAND | Modifiers::SHIFT);
+    for key in [Key::R, Key::F, Key::Delete, Key::Backspace] {
+        h.key_press_modifiers(Modifiers::COMMAND, key);
+        h.run();
+    }
+    assert!(h.state().events.is_empty(), "{:?}", h.state().events);
     // The text field has the focus.
     h.get_by_label("Text").focus();
     h.run();
@@ -803,6 +815,177 @@ fn keys_are_left_to_others() {
     press_all(&mut h, Modifiers::NONE);
     release(&mut h, (70.0, 100.0));
     assert_eq!(h.state().events.len(), 1);
+}
+
+/// Sends copy, cut, paste and Ctrl+D, and returns the new events.
+fn clipboard_events(h: &mut Test) -> Vec<PaneEvent> {
+    h.state_mut().events.clear();
+    for input in [Input::Copy, Input::Cut, Input::Paste("text".to_owned())] {
+        h.event(input);
+        h.run();
+    }
+    h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    h.run();
+    std::mem::take(&mut h.state_mut().events)
+}
+
+#[test]
+fn clipboard_events_list_the_wires_between_the_blocks() {
+    let mut h = harness();
+    h.state_mut().model.links.push(link(2, "B", end("A", "a")));
+    // Wire 1 leaves the selected blocks, and wires 0 and 2 are not selected.
+    select(&mut h, &["A", "B"], &[1]);
+    let over = screen(&h, 100.0, 100.0);
+    h.hover_at(over);
+    let mut events = clipboard_events(&mut h);
+    for event in &mut events {
+        if let Event::Copy { blocks, .. }
+        | Event::Cut { blocks, .. }
+        | Event::Duplicate { blocks, .. } = event
+        {
+            blocks.sort_unstable();
+        }
+    }
+    let (blocks, wires) = (vec!["A", "B"], vec![0, 2]);
+    let expected = [
+        Event::Copy {
+            blocks: blocks.clone(),
+            wires: wires.clone(),
+        },
+        Event::Cut {
+            blocks: blocks.clone(),
+            wires: wires.clone(),
+            selected_wires: vec![1],
+        },
+        Event::Paste {
+            text: "text".to_owned(),
+            position: h.state().transform.to_canvas(over),
+        },
+        Event::Duplicate { blocks, wires },
+    ];
+    assert_eq!(events, expected);
+    assert_eq!(h.state().unused_d, 0);
+}
+
+#[test]
+fn clipboard_events_need_a_block_except_paste() {
+    let mut h = harness();
+    let over = screen(&h, 100.0, 100.0);
+    h.hover_at(over);
+    for wires in [&[][..], &[0]] {
+        select(&mut h, &[], wires);
+        let events = clipboard_events(&mut h);
+        assert!(matches!(events[..], [Event::Paste { .. }]), "{events:?}");
+    }
+}
+
+#[test]
+fn clipboard_input_is_left_to_others() {
+    let mut h = harness();
+    select(&mut h, &["A"], &[]);
+    let over = screen(&h, 100.0, 100.0);
+    // Not over the widget.
+    h.hover_at(Pos2::new(5.0, 5.0));
+    assert_eq!(clipboard_events(&mut h), []);
+    h.hover_at(over);
+    // The text field has the focus.
+    h.get_by_label("Text").focus();
+    h.run();
+    assert_eq!(clipboard_events(&mut h), []);
+    assert!(h.state().text.contains("text"));
+    h.key_press(Key::Escape);
+    h.run();
+    // Switched off by the application.
+    h.state_mut().keys = false;
+    assert_eq!(clipboard_events(&mut h), []);
+    h.state_mut().keys = true;
+    // The widget takes the key only if it acts on it.
+    assert_eq!(h.state().unused_d, 3);
+    assert_eq!(clipboard_events(&mut h).len(), 4);
+    assert_eq!(h.state().unused_d, 3);
+    // During a drag.
+    begin(&mut h, (30.0, 20.0), (40.0, 80.0));
+    assert_eq!(clipboard_events(&mut h), []);
+    release(&mut h, (70.0, 100.0));
+    assert_eq!(h.state().events.len(), 1);
+}
+
+#[test]
+fn held_duplicate_key_acts_once() {
+    let mut h = harness();
+    select(&mut h, &["A"], &[]);
+    let over = screen(&h, 100.0, 100.0);
+    h.hover_at(over);
+    // egui marks a press without a release before it as a repeat.
+    for _ in 0..3 {
+        h.event(Input::Key {
+            key: Key::D,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        });
+        h.step();
+    }
+    assert_eq!(h.state().events.len(), 1);
+    assert_eq!(h.state().unused_d, 0);
+}
+
+#[test]
+fn pasted_text_is_unchanged_and_follows_the_view() {
+    let mut h = zoomed(0.5);
+    let text = " a\tb\n\n\u{e9} ";
+    for (x, y) in [(100.0, 100.0), (320.0, 60.0)] {
+        let at = screen(&h, x, y);
+        h.hover_at(at);
+        h.event(Input::Paste(text.to_owned()));
+        h.run();
+        let Some(Event::Paste {
+            text: pasted,
+            position,
+        }) = h.state_mut().events.pop()
+        else {
+            panic!("the paste gives an event");
+        };
+        assert_eq!(pasted, text);
+        let distance = position - point(x, y);
+        assert!(distance.x.abs() < 0.01 && distance.y.abs() < 0.01);
+    }
+}
+
+#[test]
+fn actions_give_the_events_of_the_keys() {
+    let command = Modifiers::COMMAND;
+    let key = |key, modifiers| Input::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    for (action, input) in [
+        (Action::Rotate, key(Key::R, Modifiers::NONE)),
+        (Action::Flip, key(Key::F, Modifiers::NONE)),
+        (Action::Delete, key(Key::Delete, Modifiers::NONE)),
+        (Action::Copy, Input::Copy),
+        (Action::Cut, Input::Cut),
+        (Action::Duplicate, key(Key::D, command)),
+    ] {
+        let mut h = harness();
+        select(&mut h, &["A", "B"], &[1]);
+        let pane = h.state();
+        let expected = action.event(&pane.model, &pane.state.selection);
+        assert!(expected.is_some());
+        let over = screen(&h, 100.0, 100.0);
+        h.hover_at(over);
+        h.event(input);
+        h.run();
+        assert_eq!(h.state().events.first(), expected.as_ref());
+        assert_eq!(h.state().events.len(), 1);
+
+        let nothing = Selection::default();
+        assert_eq!(action.event(&h.state().model, &nothing), None);
+    }
 }
 
 #[test]
@@ -1047,5 +1230,9 @@ fn keys_reach_the_widget_under_the_pointer() {
     h.key_press(Key::Delete);
     h.run();
     assert_eq!(h.state().0.events.len(), 1);
+    assert!(h.state().1.events.is_empty());
+    h.event(Input::Paste("text".to_owned()));
+    h.run();
+    assert_eq!(h.state().0.events.len(), 2);
     assert!(h.state().1.events.is_empty());
 }

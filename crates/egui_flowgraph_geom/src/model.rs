@@ -276,6 +276,21 @@ impl<'a, W, B, P> Wire<'a, W, B, P> {
     }
 }
 
+/// Returns the wires with both ends in a set of blocks, in drawing order.
+///
+/// `contains` returns whether a block belongs to the set. These wires can be
+/// copied together with the blocks, and all others would lose an end.
+///
+/// The ports are not checked, so the result includes a wire that names a missing
+/// port of a block in the set.
+pub fn wires_between<D: Diagram>(
+    diagram: &D,
+    contains: impl Fn(&D::BlockId) -> bool,
+) -> impl Iterator<Item = WireOf<'_, D>> {
+    let wires = diagram.wires();
+    wires.filter(move |wire| contains(&wire.source.block) && contains(&wire.target.block))
+}
+
 /// Origin of the corners of a wire.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum Route<'a> {
@@ -318,6 +333,7 @@ impl<'a> Bends<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TestDiagram;
 
     fn block(
         orientation: Orientation,
@@ -399,6 +415,26 @@ mod tests {
         let block = block.with_port_names(PortNames::All);
         assert!(block.shows_port_names(Direction::Input));
         assert!(block.shows_port_names(Direction::Output));
+    }
+
+    #[test]
+    fn wires_between_blocks_have_both_ends_in_the_set() {
+        let mut diagram = TestDiagram::default();
+        let [a, b, c] = [0.0, 100.0, 200.0].map(|x| diagram.block(x, 0.0));
+        let forward = diagram.wire(a, b);
+        diagram.wire(b, c);
+        let back = diagram.wire(b, a);
+        let own = diagram.wire(a, a);
+        diagram.wire(a, 99);
+        let between = |blocks: &[u32]| -> Vec<u32> {
+            let wires = wires_between(&diagram, |id| blocks.contains(id));
+            wires.map(|wire| wire.id).collect()
+        };
+        assert_eq!(between(&[a, b]), [forward, back, own]);
+        assert_eq!(between(&[a]), [own]);
+        assert_eq!(between(&[a, c]), [own]);
+        assert!(between(&[c]).is_empty());
+        assert!(between(&[]).is_empty());
     }
 
     #[test]

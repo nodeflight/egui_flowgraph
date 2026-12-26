@@ -1,11 +1,9 @@
 //! Actions of the user that the widget reports.
 
-use std::hash::Hash;
-
-use egui::Key;
+use egui::{Key, Modifiers};
 
 use crate::Selection;
-use crate::geom::{Diagram, Endpoint, Hit, Point, Rect, RouteChange, Vec2};
+use crate::geom::{Diagram, Endpoint, Hit, Point, Rect, RouteChange, Vec2, wires_between};
 
 /// Action of the user. Each action gives one event, when it is finished.
 ///
@@ -105,6 +103,57 @@ pub enum Event<B, P, W> {
         /// Ids of the selected wires, in no particular order.
         wires: Vec<W>,
     },
+    /// The user copied the selected blocks.
+    ///
+    /// The application writes the items as text to the system clipboard with
+    /// [`Context::copy_text`](egui::Context::copy_text). egui reports a paste
+    /// only if the system clipboard contains text, so an application that keeps
+    /// the items in a clipboard of its own misses pastes.
+    Copy {
+        /// Ids of the selected blocks, in no particular order. Never empty.
+        blocks: Vec<B>,
+        /// Ids of all wires with both ends in `blocks`, selected or not, in
+        /// drawing order. A selected wire to another block is not among them,
+        /// because it cannot be pasted.
+        wires: Vec<W>,
+    },
+    /// The user cut the selected blocks.
+    ///
+    /// The application copies `blocks` and `wires` as for [`Copy`](Event::Copy),
+    /// and then removes `blocks` and `selected_wires` as for
+    /// [`Delete`](Event::Delete), as one undo step.
+    Cut {
+        /// Ids of the selected blocks, in no particular order. Never empty.
+        blocks: Vec<B>,
+        /// Ids of the wires to copy: all wires with both ends in `blocks`,
+        /// selected or not, in drawing order.
+        wires: Vec<W>,
+        /// Ids of the selected wires, in no particular order. They are removed
+        /// also if they are not copied, because an end is outside `blocks`.
+        selected_wires: Vec<W>,
+    },
+    /// The user duplicated the selected blocks.
+    ///
+    /// The application adds copies of the items with new ids at a small offset,
+    /// and usually selects them. The clipboard stays as it is.
+    Duplicate {
+        /// Ids of the selected blocks, in no particular order. Never empty.
+        blocks: Vec<B>,
+        /// Ids of all wires with both ends in `blocks`, as in
+        /// [`Copy`](Event::Copy).
+        wires: Vec<W>,
+    },
+    /// The user pasted text from the system clipboard.
+    ///
+    /// The text can come from any program. The application ignores text that does
+    /// not describe items of its own.
+    Paste {
+        /// Text as egui reports it.
+        text: String,
+        /// Position of the pointer on the canvas, or the middle of the view while
+        /// the pointer is on the panel with the view controls.
+        position: Point,
+    },
     /// The user drew a new wire, which
     /// [`Diagram::can_connect`] allows.
     Connect {
@@ -160,12 +209,22 @@ pub type EventOf<D> =
 /// key does:
 ///
 /// ```
-/// use egui_flowgraph::{Action, Event, Selection};
+/// use egui_flowgraph::geom::Diagram;
+/// use egui_flowgraph::{Action, EventOf, FlowgraphState, egui};
 ///
-/// let selection = Selection::<_, u32>::new(["gain"], []);
-/// let event: Option<Event<_, u8, _>> = Action::Rotate.event(&selection);
-/// assert_eq!(event, Some(Event::Rotate { blocks: vec!["gain"] }));
+/// fn copy_button<D: Diagram>(
+///     ui: &mut egui::Ui,
+///     diagram: &D,
+///     state: &FlowgraphState<D::BlockId, D::PortId, D::WireId>,
+/// ) -> Option<EventOf<D>> {
+///     let event = Action::Copy.event(diagram, &state.selection);
+///     let button = ui.add_enabled(event.is_some(), egui::Button::new("Copy"));
+///     event.filter(|_| button.clicked())
+/// }
 /// ```
+///
+/// A paste is not among the actions, because it depends on the clipboard and not
+/// on the selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
     /// Rotates the selected blocks; key R.
@@ -174,29 +233,66 @@ pub enum Action {
     Flip,
     /// Deletes the selected blocks and wires; keys Delete and Backspace.
     Delete,
+    /// Copies the selected blocks and the wires between them; the copy shortcut
+    /// of the platform, such as Ctrl+C.
+    Copy,
+    /// Copies as [`Copy`](Action::Copy) does, and deletes the selection; the cut
+    /// shortcut of the platform, such as Ctrl+X.
+    Cut,
+    /// Duplicates the selected blocks and the wires between them; key Ctrl+D, or
+    /// Command+D on macOS.
+    Duplicate,
 }
 
 impl Action {
     /// Returns the event of the action; `None` if the selection contains nothing
     /// that it applies to.
-    pub fn event<B, P, W>(self, selection: &Selection<B, W>) -> Option<Event<B, P, W>>
-    where
-        B: Clone + Eq + Hash,
-        W: Clone + Eq + Hash,
-    {
-        let blocks: Vec<B> = selection.blocks().cloned().collect();
-        match self {
-            Action::Rotate => (!blocks.is_empty()).then_some(Event::Rotate { blocks }),
-            Action::Flip => (!blocks.is_empty()).then_some(Event::Flip { blocks }),
-            Action::Delete => (!selection.is_empty()).then(|| Event::Delete {
+    ///
+    /// `diagram` gives the wires between the selected blocks.
+    pub fn event<D: Diagram>(
+        self,
+        diagram: &D,
+        selection: &Selection<D::BlockId, D::WireId>,
+    ) -> Option<EventOf<D>> {
+        let blocks: Vec<_> = selection.blocks().cloned().collect();
+        let applies = match self {
+            Action::Delete => !selection.is_empty(),
+            _ => !blocks.is_empty(),
+        };
+        let selected_wires = || selection.wires().cloned().collect();
+        let inner_wires = || {
+            let wires = wires_between(diagram, |id| selection.contains_block(id));
+            wires.map(|wire| wire.id).collect()
+        };
+        applies.then(|| match self {
+            Action::Rotate => Event::Rotate { blocks },
+            Action::Flip => Event::Flip { blocks },
+            Action::Delete => Event::Delete {
                 blocks,
-                wires: selection.wires().cloned().collect(),
-            }),
-        }
+                wires: selected_wires(),
+            },
+            Action::Copy => Event::Copy {
+                blocks,
+                wires: inner_wires(),
+            },
+            Action::Cut => Event::Cut {
+                blocks,
+                wires: inner_wires(),
+                selected_wires: selected_wires(),
+            },
+            Action::Duplicate => Event::Duplicate {
+                blocks,
+                wires: inner_wires(),
+            },
+        })
     }
 
-    pub(crate) const fn of_key(key: Key) -> Option<Self> {
+    /// Returns the action of a key. The keys for copy and cut do not arrive as
+    /// keys, but as events of their own.
+    pub(crate) fn of_key(modifiers: Modifiers, key: Key) -> Option<Self> {
         match key {
+            Key::D if modifiers.command_only() => Some(Action::Duplicate),
+            _ if !modifiers.is_none() => None,
             Key::R => Some(Action::Rotate),
             Key::F => Some(Action::Flip),
             Key::Delete | Key::Backspace => Some(Action::Delete),

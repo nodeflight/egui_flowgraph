@@ -1,6 +1,8 @@
 //! Model of the application. The widget reads it through [`Diagram`] and never
 //! changes it.
 
+use std::collections::HashMap;
+
 use egui_flowgraph::geom::*;
 
 pub type BlockId = u32;
@@ -56,7 +58,7 @@ pub struct ControlLoop {
 }
 
 impl Kind {
-    fn ports(&self) -> Vec<Port<'static, PortId, Signal>> {
+    pub fn ports(&self) -> Vec<Port<'static, PortId, Signal>> {
         let input = Port::input("in", "in", 0.5, Signal::Real);
         let output = Port::output("out", "out", 0.5, Signal::Real);
         match self {
@@ -195,6 +197,51 @@ impl ControlLoop {
             delayed: false,
         });
         id
+    }
+
+    /// Returns copies of some elements and links.
+    pub fn part(&self, elements: &[BlockId], links: &[WireId]) -> Self {
+        let elements = self.elements.iter().filter(|e| elements.contains(&e.id));
+        let links = self.links.iter().filter(|link| links.contains(&link.id));
+        Self {
+            elements: elements.cloned().collect(),
+            links: links.cloned().collect(),
+        }
+    }
+
+    /// Returns the centre of the rectangle around all elements; `None` without
+    /// elements.
+    pub fn center(&self) -> Option<Point> {
+        let rects = self.elements.iter().map(|e| e.rect);
+        rects
+            .reduce(|a, b| a.union(&b))
+            .map(|around| around.center())
+    }
+
+    /// Adds the contents of `part`, moved by `offset`, and returns the new ids of
+    /// its elements.
+    pub fn insert(&mut self, part: Self, offset: Vec2) -> Vec<BlockId> {
+        let first = self.elements.iter().map(|e| e.id + 1).max().unwrap_or(0);
+        let ids = (first..).zip(&part.elements).map(|(new, e)| (e.id, new));
+        let ids: HashMap<BlockId, BlockId> = ids.collect();
+        for link in part.links {
+            let [from, to] =
+                [link.from, link.to].map(|end| Endpoint::new(ids[&end.block], end.port));
+            let id = self.connect(from, to);
+            let bends = link.bends.iter().map(|&bend| bend + offset).collect();
+            self.set_bends(id, bends);
+            if link.delayed {
+                self.toggle_delay(id);
+            }
+        }
+        for element in part.elements {
+            self.elements.push(Element {
+                id: ids[&element.id],
+                rect: element.rect.translated(offset),
+                ..element
+            });
+        }
+        (first..).take(ids.len()).collect()
     }
 
     pub fn element(&self, id: BlockId) -> Option<&Element> {

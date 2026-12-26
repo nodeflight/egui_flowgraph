@@ -207,6 +207,19 @@ fn keys_work_after_a_click_on_the_panel() {
 }
 
 #[test]
+fn paste_from_the_panel_goes_to_the_middle_of_the_view() {
+    let mut h = abc();
+    press(&mut h, "Zoom in");
+    h.event(Input::Paste("text".to_owned()));
+    h.run();
+    let expected = Event::Paste {
+        text: "text".to_owned(),
+        position: h.state().view().center(),
+    };
+    assert_eq!(h.state().events, [expected]);
+}
+
+#[test]
 fn focused_button_works_with_the_keyboard() {
     let mut h = abc();
     h.get_by_label("Zoom in").focus();

@@ -398,24 +398,61 @@ impl<D: Diagram> Interaction<'_, D> {
         if !self.keys || !is_inside || has_focus(self.ui) {
             return vec![];
         }
-        let actions: Vec<Action> = self.ui.input(|i| {
-            let pressed = i.events.iter().filter_map(|event| match event {
-                // A held key acts once.
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    repeat: false,
-                    modifiers,
-                    ..
-                } if modifiers.is_none() => Action::of_key(*key),
-                _ => None,
+        let commands: Vec<Command> = self.ui.input_mut(|i| {
+            let commands = i.events.iter().filter_map(Command::of_input).collect();
+            // Taken out with its repeats, so that no shortcut of the application
+            // acts on it as well.
+            i.events.retain(|input| {
+                !matches!(input, egui::Event::Key { key, pressed: true, modifiers, .. }
+                    if Action::of_key(*modifiers, *key) == Some(Action::Duplicate))
             });
-            pressed.collect()
+            commands
         });
-        let events = actions.into_iter();
-        events
-            .filter_map(|action| action.event(&self.state.selection))
-            .collect()
+        let events = commands.into_iter().filter_map(|command| match command {
+            Command::Act(action) => action.event(self.scene.diagram(), &self.state.selection),
+            Command::Paste(text) => Some(Event::Paste {
+                text,
+                position: self.paste_position(),
+            }),
+        });
+        events.collect()
+    }
+
+    /// Returns the position of the pointer on the canvas, or the middle of the
+    /// view if the pointer is on the panel.
+    fn paste_position(&self) -> Point {
+        let pointer = self.ui.input(|i| i.pointer.hover_pos());
+        pointer
+            .filter(|_| !self.on_panel)
+            .map_or(self.view.center(), |pointer| {
+                self.transform().to_canvas(pointer)
+            })
+    }
+}
+
+/// Input of the keyboard that gives an event.
+enum Command {
+    Act(Action),
+    /// Holds the text of the system clipboard.
+    Paste(String),
+}
+
+impl Command {
+    fn of_input(input: &egui::Event) -> Option<Self> {
+        match input {
+            egui::Event::Copy => Some(Command::Act(Action::Copy)),
+            egui::Event::Cut => Some(Command::Act(Action::Cut)),
+            egui::Event::Paste(text) => Some(Command::Paste(text.clone())),
+            // A held key acts once.
+            egui::Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } => Action::of_key(*modifiers, *key).map(Command::Act),
+            _ => None,
+        }
     }
 }
 

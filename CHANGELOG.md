@@ -20,6 +20,10 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
   gives menus and toolbars the events of the keys.
 - Wires that drop bends which a moved or resized block makes obsolete. The events
   `Move` and `Resize` list the new bends of all wires that they change.
+- Events for copy, cut, paste and duplicate, with the keys of the platform and
+  Ctrl+D. They list the selected blocks and all wires between them. The
+  application owns the contents of the clipboard. `Action::event` takes the diagram
+  to find these wires.
 - Events for double-click and context menu.
 - Trait `Appearance` for block symbols, wire styles and wire decorations.
 - Buttons for zoom and fit, as a panel over the canvas (`ViewPanel`) or in a
@@ -44,6 +48,7 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
   together, down to half their size. The widget and the SVG export use it.
 - `svg_port_names` and `svg_text_width`, the places and the text widths of the SVG
   export, for applications that draw their own blocks in it.
+- `wires_between`, the wires with both ends in a set of blocks.
 - `Scene::open_ports` and `PortRef::mark` for ports without a wire. The SVG export
   draws the same marks as the widget.
 - Trait `Router`, bends placed by the user, and the route cache `Routes`.
