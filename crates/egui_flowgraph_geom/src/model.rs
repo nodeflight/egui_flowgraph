@@ -3,7 +3,11 @@
 use std::borrow::Cow;
 use std::hash::Hash;
 
-use crate::{Anchor, Orientation, Point, PortRef, Rect, Side};
+use crate::{Anchor, Orientation, Point, PortRef, Rect, Side, Vec2};
+
+/// Smallest width and height of a block that the user resizes, unless
+/// [`Diagram::min_size`] returns another.
+pub const DEFAULT_MIN_SIZE: Vec2 = Vec2::new(20.0, 20.0);
 
 /// Diagram that the application owns.
 ///
@@ -46,6 +50,16 @@ pub trait Diagram {
         target: PortRefOf<'_, Self>,
         replaced: Option<&Self::WireId>,
     ) -> bool;
+
+    /// Returns the smallest size that the user can give a block; `None` for a
+    /// block with a fixed size.
+    ///
+    /// A block that is already smaller can keep its size. The default is
+    /// [`DEFAULT_MIN_SIZE`] for every block.
+    fn min_size(&self, block: &BlockOf<'_, Self>) -> Option<Vec2> {
+        let _ = block;
+        Some(DEFAULT_MIN_SIZE)
+    }
 }
 
 /// [`Block`] with the types of the diagram `D`.
@@ -272,7 +286,6 @@ impl<'a> Bends<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Vec2;
 
     fn block(
         orientation: Orientation,

@@ -21,8 +21,9 @@
 //! - A [`Path`] is the resolved geometry of a wire. [`Routes`] caches the paths
 //!   of all wires between frames, and [`Trunks`] finds the sections that wires
 //!   from the same output share.
-//! - [`hit_test`] returns the item at a point, and [`enclosed`] the items inside
-//!   a rectangle. [`bounds`] returns the rectangle around the diagram.
+//! - [`hit_test`] returns the item at a point, [`nearest_port`] a port near it,
+//!   and [`enclosed`] the items inside a rectangle. [`bounds`] returns the
+//!   rectangle around the diagram.
 //! - [`Snapping`] aligns dragged rectangles with other blocks and a grid.
 //! - [`Scene::set_rect`], [`Scene::set_route`] and [`Scene::take_wire`] change
 //!   the listing of one frame, to preview an edit before the application applies
@@ -135,11 +136,11 @@ mod svg;
 #[cfg(test)]
 mod testing;
 
-pub use hit::{Enclosed, Hit, HitOf, bounds, enclosed, hit_test};
+pub use hit::{Enclosed, Hit, HitOf, bounds, enclosed, hit_test, nearest_port};
 pub use junctions::{Junction, Stroke, Trunks};
 pub use model::{
-    Bends, Block, BlockOf, Diagram, Direction, Endpoint, EndpointOf, Port, PortRefOf, Route, Wire,
-    WireOf,
+    Bends, Block, BlockOf, DEFAULT_MIN_SIZE, Diagram, Direction, Endpoint, EndpointOf, Port,
+    PortRefOf, Route, Wire, WireOf,
 };
 pub use orientation::{Orientation, Side};
 pub use path::{Path, PathPoint};

@@ -1,6 +1,6 @@
 //! Items of a scene at a point or inside a rectangle.
 
-use crate::{Corner, Diagram, Endpoint, Path, Point, Rect, Routes, Scene};
+use crate::{Corner, Diagram, Endpoint, Path, Point, PortRefOf, Rect, Routes, Scene};
 
 /// Item at a point of the canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,13 +50,6 @@ pub fn hit_test<D: Diagram>(
     selected: impl Fn(&D::BlockId) -> bool,
 ) -> Option<HitOf<D>> {
     let blocks = scene.blocks();
-    let hidden = |index: usize, position: Point| {
-        let above = &blocks[index + 1..];
-        above
-            .iter()
-            .any(|block| Rect::from_corners(position, position).overlaps(&block.rect))
-    };
-
     let mut corners = Nearest::new(tolerance);
     let mut ports = Nearest::new(tolerance);
     for (i, block) in blocks.iter().enumerate().rev() {
@@ -66,14 +59,14 @@ pub fn hit_test<D: Diagram>(
         if selected(&block.id) {
             for corner in Corner::ALL {
                 let position = block.rect.corner(corner);
-                if !hidden(i, position) {
+                if !is_hidden(scene, i, position) {
                     corners.offer(distance(point, position), (block, corner));
                 }
             }
         }
         for port in &block.ports {
             let position = block.anchor(port).position;
-            if !hidden(i, position) {
+            if !is_hidden(scene, i, position) {
                 ports.offer(distance(point, position), (block, port));
             }
         }
@@ -105,6 +98,41 @@ pub fn hit_test<D: Diagram>(
 
     let block = blocks.iter().rev().find(|b| b.rect.contains(point))?;
     Some(Hit::Block(block.id.clone()))
+}
+
+/// Returns whether a block further up than the one at `index` covers `position`.
+fn is_hidden<D: Diagram>(scene: &Scene<'_, D>, index: usize, position: Point) -> bool {
+    let at = Rect::from_corners(position, position);
+    let above = &scene.blocks()[index + 1..];
+    above.iter().any(|block| at.overlaps(&block.rect))
+}
+
+/// Returns the nearest port for which `accept` returns `true`; `None` if there
+/// is none within `tolerance` of `point`.
+///
+/// Finds the port that catches the end of a dragged wire. Ports covered by a
+/// block further up are left out. Among equally near ports, the topmost wins.
+pub fn nearest_port<'s, D: Diagram>(
+    scene: &'s Scene<'_, D>,
+    point: Point,
+    tolerance: f32,
+    accept: impl Fn(&PortRefOf<'s, D>) -> bool,
+) -> Option<PortRefOf<'s, D>> {
+    let mut ports = Nearest::new(tolerance);
+    for (i, block) in scene.blocks().iter().enumerate().rev() {
+        if !block.rect.expanded(tolerance).contains(point) {
+            continue;
+        }
+        for port in &block.ports {
+            let position = block.anchor(port).position;
+            let distance = distance(point, position);
+            let port = PortRefOf::<'s, D> { block, port };
+            if distance <= tolerance && !is_hidden(scene, i, position) && accept(&port) {
+                ports.offer(distance, port);
+            }
+        }
+    }
+    ports.item
 }
 
 /// Blocks and wires inside a rectangle, in drawing order.
@@ -308,6 +336,25 @@ mod tests {
         assert_eq!(hit(&diagram, 41.0, 10.0, &[0]), Some(Hit::Block(1)));
         diagram.blocks.swap(0, 1);
         assert_eq!(hit(&diagram, 41.0, 10.0, &[]), visible);
+    }
+
+    #[test]
+    fn nearest_accepted_port_is_found() {
+        let mut diagram = pair();
+        let near = |diagram: &TestDiagram, x: f32, y: f32, refused: &str| {
+            let scene = Scene::new(diagram);
+            let accept = |port: &PortRefOf<'_, TestDiagram>| port.port.id != refused;
+            let found = nearest_port(&scene, Point::new(x, y), 12.0, accept);
+            found.map(|port| (port.block.id, port.port.id))
+        };
+        // Inputs of block 1: `in` at (100, 60), `low` at (100, 65).
+        assert_eq!(near(&diagram, 95.0, 61.0, ""), Some((1, "in")));
+        assert_eq!(near(&diagram, 95.0, 64.0, ""), Some((1, "low")));
+        assert_eq!(near(&diagram, 95.0, 61.0, "in"), Some((1, "low")));
+        assert_eq!(near(&diagram, 85.0, 60.0, ""), None);
+        diagram.block(90.0, 40.0);
+        diagram.blocks[2].rect = rect(90.0, 40.0, 30.0, 40.0);
+        assert_eq!(near(&diagram, 100.0, 62.0, ""), Some((2, "in")));
     }
 
     #[test]
