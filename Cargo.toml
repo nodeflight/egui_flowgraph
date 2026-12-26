@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/egui_flowgraph", "crates/egui_flowgraph_geom"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/nodeflight/egui_flowgraph"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+egui = "0.38.0"
+# The version is used by the published crate, where the path does not exist.
+egui_flowgraph_geom = { version = "0.1.0", path = "crates/egui_flowgraph_geom" }

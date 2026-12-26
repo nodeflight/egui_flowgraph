@@ -1,0 +1,18 @@
+[package]
+name = "egui_flowgraph"
+description = "Block diagram editor widget for egui: oriented blocks, typed ports and orthogonal wires"
+readme = "../../README.md"
+keywords = ["egui", "diagram", "flowgraph", "node", "editor"]
+categories = ["gui", "visualization"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+egui.workspace = true
+egui_flowgraph_geom.workspace = true
+
+[lints]
+workspace = true
