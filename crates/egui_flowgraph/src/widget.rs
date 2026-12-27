@@ -9,6 +9,7 @@ use crate::controls::{place_panel, pointer_on_panel, show_panel};
 use crate::edit::{Edit, Overlay};
 use crate::geom::{BlockOf, Corner, DEFAULT_STUB, Diagram, Hit, MazeRouter, Router, Scene, bounds};
 use crate::interact::{Interaction, Outcome, cursor, hovered, resizable_block, select_block};
+use crate::labels::Occupied;
 use crate::paint::Paint;
 use crate::state::{Drag, Item};
 use crate::{
@@ -22,6 +23,9 @@ const UNLIMITED_SIZE: f32 = 400.0;
 /// Distance between grid dots unless the application sets another.
 const DEFAULT_GRID: f32 = 20.0;
 
+/// Zoom from which on labels are drawn unless the application sets another.
+const DEFAULT_LABEL_ZOOM: f32 = 0.5;
+
 /// Widget that shows a [`Diagram`] and reports what the user does with it.
 ///
 /// The builder borrows everything for one frame. [`show`](Flowgraph::show)
@@ -33,6 +37,7 @@ pub struct Flowgraph<'a, D: Diagram> {
     appearance: &'a dyn Appearance<D>,
     router: &'a dyn Router,
     grid: Option<f32>,
+    label_zoom: f32,
     keys: bool,
     view_panel: ViewPanel,
     view_buttons: Option<&'a ViewButtons<'a>>,
@@ -66,6 +71,7 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
             appearance: &DefaultAppearance,
             router: const { &MazeRouter::new(DEFAULT_STUB) },
             grid: Some(DEFAULT_GRID),
+            label_zoom: DEFAULT_LABEL_ZOOM,
             keys: true,
             view_panel: ViewPanel::Shown {
                 corner: Corner::BottomRight,
@@ -100,6 +106,17 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
     /// Snapping always uses the distance given here.
     pub const fn grid(mut self, distance: Option<f32>) -> Self {
         self.grid = distance;
+        self
+    }
+
+    /// Sets the zoom from which on the labels of wires are drawn, which is `0.5` by
+    /// default.
+    ///
+    /// Below it, a label appears while the pointer is on its wire. `0.0` draws the
+    /// labels in every view in which they are legible, and `f32::INFINITY` shows them
+    /// only at the pointer.
+    pub const fn label_zoom(mut self, zoom: f32) -> Self {
+        self.label_zoom = zoom;
         self
     }
 
@@ -253,6 +270,7 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
         ));
 
         if ui.is_rect_visible(rect) {
+            let occupied = Occupied::default();
             let paint = Paint {
                 painter: &ui.painter_at(rect),
                 transform,
@@ -260,6 +278,7 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
                 appearance: self.appearance,
                 scene: &scene,
                 routes: &state.session.routes,
+                occupied: &occupied,
             };
             paint.background(self.grid);
             let wiring = edit.as_ref().and_then(Edit::wiring);
@@ -268,10 +287,16 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
                 selected: state.selection.contains_block(id),
                 hovered: matches!(hovered_item, Some(Item::Block(hovered)) if hovered == id),
             });
-            paint.wires(wiring.is_some(), |id| ItemState {
+            let wire_state = |id: &D::WireId| ItemState {
                 selected: state.selection.contains_wire(id),
                 hovered: matches!(hovered_item, Some(Item::Wire(hovered)) if hovered == id),
-            });
+            };
+            paint.wires(wiring.is_some(), wire_state);
+            let has_labels = paint.shows_labels(self.label_zoom);
+            if has_labels {
+                let labels = paint.place_labels(&mut state.session.labels);
+                paint.labels(&labels.placed, wiring.is_some(), wire_state);
+            }
             match edit.as_ref().map(|edit| &edit.overlay) {
                 Some(Overlay::Wiring(wiring)) => paint.wiring(wiring, rewired.as_ref()),
                 overlay => {
@@ -288,6 +313,14 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
             }
             if let Some(Hit::Port(port)) = &hovered {
                 paint.port_ring(port);
+            }
+            // The cached labels are up to date if they are shown.
+            let labels = has_labels.then_some(&state.session.labels);
+            if let Some(Hit::Wire { wire, .. }) = &hovered
+                && !labels.is_some_and(|labels| paint.has_place(labels, wire))
+                && let Some(pointer) = response.hover_pos()
+            {
+                paint.label_at_pointer(wire, wire_state(wire), pointer);
             }
             if let Some(Drag::Marquee { origin, .. }) = &state.session.drag
                 && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())

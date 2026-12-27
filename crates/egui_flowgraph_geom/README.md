@@ -15,8 +15,9 @@ it without a GUI library. The editor widget for egui is in the crate
   placed stay where they are, until a moved block makes them obsolete.
 - **Route cache:** while a block moves, only the wires that it affects are routed
   again.
-- **SVG export** with block symbols, port names, marks at ports without a wire, and
-  wire styles of the application.
+- **Wire labels** on free places beside the wires, clear of blocks and other texts.
+- **SVG export** with block symbols, port names, wire labels, marks at ports without a
+  wire, and wire styles of the application.
 - **Interaction geometry:** hit testing, marquee selection, junctions, and
   snapping to blocks and grid.
 - **Feature `serde`:** serialization of points, rectangles, corners,

@@ -5,7 +5,8 @@ use std::fmt::Write;
 
 use crate::{
     Anchor, Block, BlockOf, Diagram, PORT_MARK_LENGTH, Path, Point, PortName, Rect, Router, Routes,
-    Scene, Side, Stroke, TextAlign, TextDirection, TextPlace, Trunks, WireOf,
+    Scene, Side, Stroke, TextAlign, TextDirection, TextPlace, Trunks, WireLabels, WireOf,
+    place_wire_labels,
 };
 
 /// Appearance of the diagram `D` in the SVG export.
@@ -15,7 +16,7 @@ use crate::{
 ///
 /// [`render_svg`] draws in this order: the background, the blocks with their
 /// port names, the marks of open ports, the wires, the junction dots, the
-/// arrowheads, the decorations of the wires, and the overlay.
+/// arrowheads, the decorations of the wires, the wire labels, and the overlay.
 ///
 /// # Example
 ///
@@ -41,6 +42,16 @@ pub trait SvgStyle<D: Diagram> {
         BlockBody::Rectangle
     }
 
+    /// Returns areas beyond the block that wire labels keep clear of, such as a text
+    /// of [`BlockBody::Custom`] below the block. The default is empty.
+    ///
+    /// The export knows the name that it draws for [`BlockBody::Rectangle`], and the
+    /// port names.
+    fn occupied(&self, block: &BlockOf<'_, D>) -> Vec<Rect> {
+        let _ = block;
+        vec![]
+    }
+
     /// Returns the style of a wire. A trunk shared by several wires has the
     /// style of one of them.
     fn wire(&self, wire: &WireOf<'_, D>) -> WireStyle {
@@ -48,15 +59,15 @@ pub trait SvgStyle<D: Diagram> {
         WireStyle::default()
     }
 
-    /// Returns the height of block names in canvas units. Port names,
+    /// Returns the height of block names in canvas units. Port names, wire labels,
     /// arrowheads and the margin follow it. A value that is not positive and
     /// finite counts as the default of `12.0`.
     fn font_size(&self) -> f32 {
         DEFAULT_FONT_SIZE
     }
 
-    /// Returns elements to draw on a wire, such as a label; `None` adds
-    /// nothing.
+    /// Returns elements to draw on a wire, such as a badge; `None` adds
+    /// nothing. Wire labels keep clear of their bounds.
     ///
     /// Called once for each wire with a path, including a wire that other wires
     /// cover completely. All decorations are drawn after all wires and
@@ -157,10 +168,14 @@ impl Default for WireStyle {
 /// the junctions. An open arrowhead marks each port without a wire, see
 /// [`PortRef::mark`](crate::PortRef::mark).
 ///
+/// The labels of the wires stand at the places from [`svg_wire_labels`]. A label
+/// without a free place is missing. Behind a label that a wire crosses, an area in the
+/// colour of the background, or in white, interrupts the wire.
+///
 /// `style` can add decorations of wires, an overlay and a background. The
 /// background comes first, then blocks with port names, marks, wires, junction
 /// dots, arrowheads, the decorations of all wires in the order of
-/// [`Routes::iter`], and the overlay.
+/// [`Routes::iter`], the wire labels, and the overlay.
 ///
 /// Equal input gives equal output, with one element per line, so exports of two
 /// versions of a diagram can be compared as text. Blocks and wires without
@@ -191,17 +206,19 @@ pub fn render_svg<D: Diagram>(
         bounds: None,
         font,
     };
+    let mut occupied = vec![];
     for block in scene.blocks().iter().filter(|b| b.rect.is_finite()) {
         let port_names = svg_port_names(block, font);
         canvas.include(block.rect.min());
         canvas.include(block.rect.max());
         match style.block(block) {
-            BlockBody::Rectangle => canvas.rectangle(block, &port_names),
+            BlockBody::Rectangle => occupied.extend(canvas.rectangle(block, &port_names)),
             BlockBody::Custom(elements) => canvas.line(&elements),
         }
         for PortName { port, place } in &port_names {
             canvas.text(place, &port.name);
         }
+        occupied.extend(style.occupied(block));
     }
 
     for port in scene.open_ports().filter(|p| p.block.rect.is_finite()) {
@@ -223,13 +240,27 @@ pub fn render_svg<D: Diagram>(
     for (i, path) in routes.iter() {
         if let Some(decoration) = style.decorate_wire(&scene.wires()[i], path) {
             canvas.elements(&decoration);
+            occupied.push(decoration.bounds);
         }
+    }
+    let background = style.background();
+    let labels = svg_wire_labels(scene, &routes, font, &occupied);
+    for label in &labels.placed {
+        let text = scene.wires()[label.wires[0]].label().unwrap_or_default();
+        if trunks
+            .strokes
+            .iter()
+            .any(|s| s.crosses(&label.place.rect()))
+        {
+            canvas.clear(&label.place.rect(), background.as_deref());
+        }
+        canvas.text(&label.place, text);
     }
     let content = canvas.bounds.unwrap_or_default();
     if let Some(overlay) = style.overlay(scene, content) {
         canvas.elements(&overlay);
     }
-    canvas.finish(style.background().as_deref())
+    canvas.finish(background.as_deref())
 }
 
 /// Returns the places of the port names of a block in the SVG export, for a block
@@ -242,6 +273,21 @@ pub fn svg_port_names<'a, B, P, T>(
     font_size: f32,
 ) -> Vec<PortName<'a, P, T>> {
     block.place_port_names(font_size * 0.75, svg_text_width)
+}
+
+/// Returns the places of the wire labels in the SVG export, for block names of the
+/// height `font_size`.
+///
+/// Calls [`place_wire_labels`] with the size of labels in the export and with
+/// [`svg_text_width`]. [`render_svg`] passes as `occupied` the block names outside
+/// their blocks, [`SvgStyle::occupied`] and the bounds of all wire decorations.
+pub fn svg_wire_labels<D: Diagram>(
+    scene: &Scene<'_, D>,
+    routes: &Routes<D::WireId>,
+    font_size: f32,
+    occupied: &[Rect],
+) -> WireLabels {
+    place_wire_labels(scene, routes, font_size * 0.75, svg_text_width, occupied)
 }
 
 /// Returns the width of a text at the size `1.0`, as the SVG export assumes it.
@@ -311,11 +357,12 @@ impl Canvas {
         }
     }
 
+    /// Draws the default body, and returns the area of a name outside the block.
     fn rectangle<B, P, T>(
         &mut self,
         block: &Block<'_, B, P, T>,
         port_names: &[PortName<'_, P, T>],
-    ) {
+    ) -> Option<Rect> {
         let (rect, name) = (block.rect, &*block.name);
         let (min, size) = (rect.min(), rect.size());
         self.line(&format!(
@@ -356,6 +403,20 @@ impl Canvas {
             rect.max().y + distance(Side::Bottom)
         };
         self.text(&place, name);
+        (!fits && !name.is_empty()).then(|| place.rect())
+    }
+
+    /// Covers the lines behind a text.
+    fn clear(&mut self, rect: &Rect, background: Option<&str>) {
+        let (min, size) = (rect.min(), rect.size());
+        self.line(&format!(
+            r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{}"/>"#,
+            number(min.x),
+            number(min.y),
+            number(size.x),
+            number(size.y),
+            escape_xml(background.unwrap_or("white")),
+        ));
     }
 
     fn text(&mut self, place: &TextPlace, text: &str) {
@@ -696,6 +757,84 @@ mod tests {
         assert_eq!(svg.matches("<g id=").count(), 2, "{svg}");
         let last_arrowhead = svg.rfind("<polygon").unwrap();
         assert!(last_arrowhead < svg.find("<g id=").unwrap(), "{svg}");
+    }
+
+    /// Two blocks with a wire at `y = 10`, which has the label `text`.
+    fn labelled(text: &str) -> TestDiagram {
+        let mut diagram = TestDiagram::default();
+        diagram.block(0.0, 0.0);
+        diagram.block(200.0, 0.0);
+        diagram.labelled_wire(0, 1, text);
+        diagram
+    }
+
+    #[test]
+    fn labels_are_escaped_and_follow_the_arrowheads() {
+        let plain = svg(&labelled(""), &DefaultStyle);
+        let label = r#"<text x="120" y="5.95" font-size="9" text-anchor="middle">a&lt;b</text>"#;
+        let expected = plain.replace("</svg>", &format!("{label}\n</svg>"));
+        assert_eq!(svg(&labelled("a<b"), &DefaultStyle), expected);
+    }
+
+    #[test]
+    fn wire_behind_a_label_is_interrupted() {
+        struct Style;
+        impl SvgStyle<TestDiagram> for Style {
+            fn background(&self) -> Option<Cow<'static, str>> {
+                Some("ivory".into())
+            }
+        }
+        // Without room beside the crossing.
+        let mut diagram = labelled("a text of twenty-nine letters");
+        diagram.block(100.0, -200.0);
+        diagram.block(100.0, 200.0);
+        diagram.wire(2, 3);
+        let bends = vec![Point::new(150.0, -190.0), Point::new(150.0, 150.0)];
+        diagram.wires[1].bends = bends;
+        let last = |svg: &str| -> Vec<String> {
+            let lines: Vec<&str> = svg.lines().collect();
+            let lines = lines[lines.len() - 3..].iter();
+            lines.map(|line| (*line).to_owned()).collect()
+        };
+        let white = last(&svg(&diagram, &DefaultStyle));
+        assert!(white[0].ends_with(r#"fill="white"/>"#), "{white:?}");
+        assert!(white[1].contains("letters</text>"), "{white:?}");
+        let ivory = last(&svg(&diagram, &Style));
+        assert!(ivory[0].ends_with(r#"fill="ivory"/>"#), "{ivory:?}");
+    }
+
+    #[test]
+    fn labels_keep_clear_of_names_and_decorations() {
+        /// Areas of a custom body and of a decoration.
+        struct Style(Vec<Rect>, Option<SvgElements>);
+        impl SvgStyle<TestDiagram> for Style {
+            fn occupied(&self, block: &BlockOf<'_, TestDiagram>) -> Vec<Rect> {
+                if block.id == 0 {
+                    self.0.clone()
+                } else {
+                    vec![]
+                }
+            }
+
+            fn decorate_wire(&self, _: &WireOf<'_, TestDiagram>, _: &Path) -> Option<SvgElements> {
+                self.1.clone()
+            }
+        }
+        let has_label =
+            |diagram: &TestDiagram, style: &Style| svg(diagram, style).contains("speed");
+        let diagram = labelled("speed");
+        let strip = Rect::from_corners(Point::new(40.0, -10.0), Point::new(200.0, 5.0));
+        assert!(has_label(&diagram, &Style(vec![], None)));
+        assert!(!has_label(&diagram, &Style(vec![strip], None)));
+        let decoration = elements("decoration", -50.0, 300.0);
+        assert!(!has_label(&diagram, &Style(vec![], decoration)));
+
+        // The name of a block above the wire stands below that block.
+        let mut diagram = labelled("speed");
+        diagram.block(100.0, -40.0);
+        diagram.blocks[2].orientation = Orientation::Down;
+        diagram.blocks[2].name = "a name as long as the whole wire".into();
+        assert!(!has_label(&diagram, &Style(vec![], None)));
     }
 
     #[test]

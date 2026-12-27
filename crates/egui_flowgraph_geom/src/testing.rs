@@ -101,6 +101,8 @@ pub(crate) struct TestWire {
     pub(crate) source: Endpoint<u32, &'static str>,
     pub(crate) target: Endpoint<u32, &'static str>,
     pub(crate) bends: Vec<Point>,
+    /// Empty for a wire without a label.
+    pub(crate) label: String,
 }
 
 impl TestDiagram {
@@ -125,7 +127,15 @@ impl TestDiagram {
             source: Endpoint::new(source, "out"),
             target: Endpoint::new(target, "in"),
             bends: vec![],
+            label: String::new(),
         });
+        id
+    }
+
+    /// Adds a wire as [`wire`](Self::wire) does, with a label.
+    pub(crate) fn labelled_wire(&mut self, source: u32, target: u32, label: &str) -> u32 {
+        let id = self.wire(source, target);
+        self.wires.last_mut().unwrap().label = label.to_owned();
         id
     }
 
@@ -169,9 +179,10 @@ impl Diagram for TestDiagram {
     }
 
     fn wires(&self) -> impl Iterator<Item = WireOf<'_, Self>> {
-        self.wires
-            .iter()
-            .map(|w| Wire::new(w.id, w.source, w.target, Route::from_bends(&w.bends)))
+        self.wires.iter().map(|w| {
+            let route = Route::from_bends(&w.bends);
+            Wire::new(w.id, w.source, w.target, route).with_label(&w.label)
+        })
     }
 
     fn can_connect(&self, _: PortRefOf<'_, Self>, _: PortRefOf<'_, Self>, _: Option<&u32>) -> bool {

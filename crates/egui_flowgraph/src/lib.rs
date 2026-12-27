@@ -15,7 +15,7 @@
 //!   application. The application turns it into a change of its model.
 //! - An [`Appearance`] replaces the drawing of blocks and the style of wires, and
 //!   adds decorations. [`BlockPainter::port_names`] tells it where the port names
-//!   stand.
+//!   stand. [`LabelPainter`] does the same for the labels of wires.
 //! - [`ViewPanel`] and [`ViewControls`] place the buttons for zoom and fit.
 //! - A [`Router`](geom::Router) places the corners of wires.
 //!
@@ -387,6 +387,33 @@
 //! }
 //! ```
 //!
+//! # Wire labels
+//!
+//! [`Wire::with_label`](geom::Wire::with_label) gives a wire a text, such as the
+//! name of its signal:
+//!
+//! ```
+//! use egui_flowgraph::geom::{Endpoint, Route, Wire};
+//!
+//! let (source, target) = (Endpoint::new(1, "out"), Endpoint::new(2, "in"));
+//! let wire = Wire::new(7, source, target, Route::Automatic).with_label("speed");
+//! assert_eq!(wire.label(), Some("speed"));
+//! ```
+//!
+//! - The widget places the labels on free areas, above horizontal sections or beside
+//!   vertical ones. [`geom::place_wire_labels`] defines the rule. Wires of one output
+//!   with equal labels share one label on their common part.
+//! - Labels keep clear of texts and badges that an [`Appearance`] paints through the
+//!   methods of [`BlockPainter`] and [`WirePainter`]. Other drawings beyond the blocks
+//!   are unknown to the widget.
+//! - [`Flowgraph::label_zoom`] sets the zoom from which on the labels appear.
+//! - A label without a free place, or in a view below that zoom, appears beside the
+//!   pointer while the pointer is on the wire.
+//! - Clicks and drags reach what is below a label.
+//! - During a drag, the labels follow the wires. A label moves to another section when
+//!   that one becomes the longest or when something covers its place.
+//! - [`Appearance::paint_label`] replaces the drawing.
+//!
 //! # View controls
 //!
 //! The buttons "Fit", "Zoom out" and "Zoom in" and the zoom level are available in
@@ -580,6 +607,7 @@ mod controls;
 mod edit;
 mod event;
 mod interact;
+mod labels;
 mod paint;
 mod state;
 mod view;
@@ -589,7 +617,8 @@ pub use egui;
 pub use egui_flowgraph_geom as geom;
 
 pub use appearance::{
-    Appearance, BlockPainter, DefaultAppearance, ItemState, WirePainter, WireStyle,
+    Appearance, BlockPainter, DefaultAppearance, ItemState, LabelPainter, LabelPosition,
+    WirePainter, WireStyle,
 };
 pub use controls::{ViewButton, ViewButtons, ViewControls, ViewItems, ViewPanel};
 pub use event::{Action, Event, EventOf};

@@ -1,5 +1,5 @@
-//! Drawing that the application can replace: block bodies, wire styles and
-//! decorations.
+//! Drawing that the application can replace: block bodies, wire styles, decorations and
+//! labels.
 
 use std::f32::consts::FRAC_PI_2;
 
@@ -8,8 +8,10 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Stroke, StrokeKind, Visuals, 
 
 use crate::Transform;
 use crate::geom::{
-    BlockOf, Diagram, PORT_MARK_LENGTH, Path, Point, PortName, Rect, Side, TextDirection, WireOf,
+    BlockOf, Diagram, PORT_MARK_LENGTH, Path, Point, PortName, Rect, Side, TextAlign,
+    TextDirection, TextPlace, WireOf,
 };
+use crate::labels::Occupied;
 
 const DEFAULT_FONT_SIZE: f32 = 12.0;
 
@@ -23,7 +25,7 @@ const SELECTED_WIDTH: f32 = 1.6;
 const MIN_LINE_WIDTH: f32 = 0.6;
 
 /// Text below this height in points is not legible and is left out.
-const MIN_TEXT_SIZE: f32 = 3.0;
+pub(crate) const MIN_TEXT_SIZE: f32 = 3.0;
 
 /// Appearance of the diagram `D` in the widget.
 ///
@@ -84,7 +86,15 @@ pub trait Appearance<D: Diagram> {
         let _ = wire;
     }
 
-    /// Returns the height of block names in canvas units. Port names,
+    /// Paints the label of a wire, on top of all blocks, wires and decorations.
+    ///
+    /// The default is the text in the colour of the wire, on an area in the colour of
+    /// the canvas that interrupts wires behind it.
+    fn paint_label(&self, label: &LabelPainter<'_, D>) {
+        label.paint_default();
+    }
+
+    /// Returns the height of block names in canvas units. Port names, wire labels,
     /// arrowheads and junction dots follow it. A value that is not positive and
     /// finite counts as the default of `12.0`.
     fn font_size(&self) -> f32 {
@@ -222,6 +232,7 @@ pub struct BlockPainter<'a, D: Diagram> {
     /// from [`Block::place_port_names`](crate::geom::Block::place_port_names).
     /// Directions and sizes are the same at every zoom.
     pub port_names: &'a [PortName<'a, D::PortId, D::PortType>],
+    pub(crate) occupied: &'a Occupied,
 }
 
 impl<D: Diagram> BlockPainter<'_, D> {
@@ -326,8 +337,12 @@ impl<D: Diagram> BlockPainter<'_, D> {
     }
 
     /// Paints a text at a canvas position. `size` is its height in canvas
-    /// units.
+    /// units. Wire labels keep clear of the text.
     pub fn text(&self, position: Point, align: Align2, size: f32, text: &str) {
+        let covered = text_rect(self.painter, position, align, size, text);
+        if !self.block.rect.contains_rect(&covered) {
+            self.occupied.add(covered);
+        }
         let position = self.transform.to_screen(position);
         let color = self.text_color();
         paint_text(
@@ -364,10 +379,12 @@ pub struct WirePainter<'a, D: Diagram> {
     pub visuals: &'a Visuals,
     /// Height of block names in canvas units.
     pub font_size: f32,
+    pub(crate) occupied: &'a Occupied,
 }
 
 impl<D: Diagram> WirePainter<'_, D> {
-    /// Paints a short text in a rounded frame, centred at a canvas position.
+    /// Paints a short text in a rounded frame, centred at a canvas position. Wire
+    /// labels keep clear of it.
     pub fn badge(&self, center: Point, text: &str, color: Color32) {
         let size = self.font_size * 0.85;
         let content = text_size(self.painter, &self.transform, size, text);
@@ -377,6 +394,11 @@ impl<D: Diagram> WirePainter<'_, D> {
             Point::new(center.x - width / 2.0, center.y - height / 2.0),
             crate::geom::Vec2::new(width, height),
         ));
+        // The width of a laid out text varies with the zoom.
+        let text_width = text_width(self.painter, text) * size;
+        let extent = crate::geom::Vec2::new((text_width + self.font_size).max(height), height);
+        let corner = center + extent * -0.5;
+        self.occupied.add(Rect::from_min_size(corner, extent));
         let fill = self.visuals.panel_fill.lerp_to_gamma(color, 0.15);
         let stroke = line(LINE_WIDTH * 0.75, color, &self.transform);
         self.painter.rect(
@@ -390,8 +412,10 @@ impl<D: Diagram> WirePainter<'_, D> {
     }
 
     /// Paints a text at a canvas position. `size` is its height in canvas
-    /// units.
+    /// units. Wire labels keep clear of the text.
     pub fn text(&self, position: Point, align: Align2, size: f32, text: &str, color: Color32) {
+        let covered = text_rect(self.painter, position, align, size, text);
+        self.occupied.add(covered);
         let position = self.transform.to_screen(position);
         paint_text(
             self.painter,
@@ -404,6 +428,105 @@ impl<D: Diagram> WirePainter<'_, D> {
             color,
         );
     }
+}
+
+/// Reason why a label stands where it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LabelPosition {
+    /// Beside the wire, on an area that
+    /// [`place_wire_labels`](crate::geom::place_wire_labels) found.
+    BesideWire,
+    /// Beside the pointer, which is on the wire, because the label has no free place
+    /// or the zoom is below [`Flowgraph::label_zoom`](crate::Flowgraph::label_zoom).
+    /// The label can cover blocks and wires.
+    AtPointer,
+}
+
+/// Label of a wire to paint, with the painter and the transform of the frame.
+#[non_exhaustive]
+pub struct LabelPainter<'a, D: Diagram> {
+    /// Painter in screen coordinates.
+    pub painter: &'a Painter,
+    /// Conversion between canvas and screen.
+    pub transform: Transform,
+    /// A wire that the label describes. Other wires of the same output with an equal
+    /// label can share it.
+    pub wire: &'a WireOf<'a, D>,
+    /// The text.
+    pub text: &'a str,
+    /// Place of the text on the canvas.
+    pub place: TextPlace,
+    /// Reason for the place.
+    pub position: LabelPosition,
+    /// Style of the wire, with the highlight of selection and hover.
+    pub style: &'a WireStyle,
+    /// Colours of the current theme.
+    pub visuals: &'a Visuals,
+}
+
+impl<D: Diagram> LabelPainter<'_, D> {
+    /// Returns the area of the text on the screen.
+    pub fn rect(&self) -> egui::Rect {
+        self.transform.rect_to_screen(self.place.rect())
+    }
+
+    /// Paints the default label: the text in the colour of the wire on an area in the
+    /// colour of the canvas, which has a frame at the pointer.
+    pub fn paint_default(&self) {
+        let rect = self.rect();
+        match self.position {
+            LabelPosition::BesideWire => {
+                self.painter.rect_filled(rect, 0, self.visuals.panel_fill);
+            }
+            LabelPosition::AtPointer => {
+                let frame = rect.expand2(vec2(4.0, 2.0));
+                let (fill, stroke) = (self.visuals.panel_fill, Stroke::new(1.0, self.style.color));
+                self.painter
+                    .rect(frame, 3.0, fill, stroke, StrokeKind::Inside);
+            }
+        }
+        self.text(self.style.color);
+    }
+
+    /// Paints the text at its place.
+    pub fn text(&self, color: Color32) {
+        paint_placed(self.painter, &self.transform, &self.place, self.text, color);
+    }
+}
+
+/// Paints a text at its place on the canvas.
+pub(crate) fn paint_placed(
+    painter: &Painter,
+    transform: &Transform,
+    place: &TextPlace,
+    text: &str,
+    color: Color32,
+) {
+    let align = match place.align {
+        TextAlign::Start => Align2::LEFT_CENTER,
+        TextAlign::Middle => Align2::CENTER_CENTER,
+        TextAlign::End => Align2::RIGHT_CENTER,
+    };
+    paint_text(
+        painter,
+        transform,
+        transform.to_screen(place.position),
+        align,
+        place.direction,
+        place.size,
+        text,
+        color,
+    );
+}
+
+/// Returns the area of a level text in canvas coordinates, which is the same at every
+/// zoom.
+fn text_rect(painter: &Painter, position: Point, align: Align2, size: f32, text: &str) -> Rect {
+    // A row is higher than the size of its font.
+    let extent = vec2(text_width(painter, text), 1.2) * size;
+    let rect = align.anchor_size(Pos2::new(position.x, position.y), extent);
+    let point = |at: Pos2| Point::new(at.x, at.y);
+    Rect::from_corners(point(rect.min), point(rect.max))
 }
 
 /// Returns the width and height of a text in canvas units; zero for a text that

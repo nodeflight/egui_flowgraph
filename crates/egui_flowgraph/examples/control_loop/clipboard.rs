@@ -5,8 +5,10 @@
 //!
 //! ```text
 //! block  id  kind  x  y  width  height  orientation  name
-//! wire   from  port  to  port  delayed  x  y  x  y ...
+//! wire   from  port  to  port  delayed  bends  label
 //! ```
+//!
+//! The bends are pairs of coordinates with spaces between all numbers.
 
 use std::fmt::Debug;
 use std::str::FromStr;
@@ -38,13 +40,14 @@ pub fn text(part: &ControlLoop) -> String {
         to,
         delayed,
         bends,
+        label,
         ..
     } in &part.links
     {
         let ends = format!("{}\t{}\t{}\t{}", from.block, from.port, to.block, to.port);
-        let bends = bends.iter().map(|bend| format!("\t{}\t{}", bend.x, bend.y));
-        let bends: String = bends.collect();
-        lines.push(format!("wire\t{ends}\t{delayed}{bends}"));
+        let bends = bends.iter().map(|bend| format!("{} {}", bend.x, bend.y));
+        let bends = bends.collect::<Vec<_>>().join(" ");
+        lines.push(format!("wire\t{ends}\t{delayed}\t{bends}\t{label}"));
     }
     lines.join("\n")
 }
@@ -106,7 +109,8 @@ fn parse_element(fields: &str) -> Option<Element> {
 }
 
 fn parse_link(part: &ControlLoop, fields: &str) -> Option<Link> {
-    let mut fields = fields.split('\t');
+    // The label comes last, because it can contain tabs.
+    let mut fields = fields.splitn(7, '\t');
     let mut end = |direction| -> Option<Endpoint<BlockId, PortId>> {
         let block = value(fields.next())?;
         let name = fields.next()?;
@@ -116,9 +120,10 @@ fn parse_link(part: &ControlLoop, fields: &str) -> Option<Link> {
     };
     let (from, to) = (end(Direction::Output)?, end(Direction::Input)?);
     let delayed = value(fields.next())?;
+    let mut numbers = fields.next()?.split_whitespace();
     let mut bends = vec![];
-    while let Some(x) = fields.next() {
-        bends.push(Point::new(number(Some(x))?, number(fields.next())?));
+    while let Some(x) = numbers.next() {
+        bends.push(Point::new(number(Some(x))?, number(numbers.next())?));
     }
     Some(Link {
         id: part.links.len() as WireId,
@@ -126,6 +131,7 @@ fn parse_link(part: &ControlLoop, fields: &str) -> Option<Link> {
         to,
         bends,
         delayed,
+        label: fields.next()?.to_owned(),
     })
 }
 

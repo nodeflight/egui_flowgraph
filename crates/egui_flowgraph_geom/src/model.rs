@@ -257,10 +257,12 @@ pub struct Wire<'a, W, B, P> {
     pub target: Endpoint<B, P>,
     /// Origin of the corners between the ends.
     pub route: Route<'a>,
+    /// Never contains an empty text.
+    label: Option<Cow<'a, str>>,
 }
 
 impl<'a, W, B, P> Wire<'a, W, B, P> {
-    /// Creates a wire.
+    /// Creates a wire without a label.
     pub const fn new(
         id: W,
         source: Endpoint<B, P>,
@@ -272,7 +274,22 @@ impl<'a, W, B, P> Wire<'a, W, B, P> {
             source,
             target,
             route,
+            label: None,
         }
+    }
+
+    /// Sets the text of one line that stands beside the wire, such as the name of
+    /// the signal. An empty text removes the label.
+    ///
+    /// [`place_wire_labels`](crate::place_wire_labels) defines where it stands.
+    pub fn with_label(mut self, text: impl Into<Cow<'a, str>>) -> Self {
+        self.label = Some(text.into()).filter(|text| !text.is_empty());
+        self
+    }
+
+    /// Returns the text of the label; `None` for a wire without one.
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
     }
 }
 
@@ -435,6 +452,16 @@ mod tests {
         assert_eq!(between(&[a, c]), [own]);
         assert!(between(&[c]).is_empty());
         assert!(between(&[]).is_empty());
+    }
+
+    #[test]
+    fn empty_label_counts_as_none() {
+        let end = Endpoint::new(0, 0);
+        let wire = Wire::new(0, end, end, Route::Automatic);
+        assert_eq!(wire.label(), None);
+        let wire = wire.with_label("speed");
+        assert_eq!(wire.label(), Some("speed"));
+        assert_eq!(wire.with_label("").label(), None);
     }
 
     #[test]

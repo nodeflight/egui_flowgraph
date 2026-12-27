@@ -212,6 +212,10 @@ fn cut_and_paste_are_one_undo_step_each() {
     assert_eq!(feedback.to, Endpoint::new(pasted[1].id, "minus"));
     assert!(feedback.delayed && !setpoint.delayed);
     assert_eq!(feedback.bends[0], Point::new(470.0, 300.0) + offset);
+    assert_eq!(
+        (&*feedback.label, &*setpoint.label),
+        ("measured speed", "r")
+    );
     for (new, old) in pasted
         .iter()
         .flat_map(|new| after_cut.elements.iter().map(move |old| (new, old)))
@@ -260,8 +264,8 @@ fn text_of_other_programs_is_ignored() {
         format!("{header}\n{block}\n{block}"),
         format!("{header}\n{}", block.replace("90", "NaN")),
         format!("{header}\n{}", block.replace("Right", "Aside")),
-        format!("{header}\n{block}\nwire\t1\tout\t2\tin\tfalse"),
-        format!("{header}\n{block}\nwire\t1\tin\t1\tout\tfalse"),
+        format!("{header}\n{block}\nwire\t1\tout\t2\tin\tfalse\t\t"),
+        format!("{header}\n{block}\nwire\t1\tin\t1\tout\tfalse\t\t"),
     ] {
         send(&mut h, Input::Paste(text.clone()));
         assert_eq!(h.state().model, original, "{text}");

@@ -46,8 +46,8 @@ impl Element {
 /// Blocks are identified by their name.
 struct Loop {
     elements: Vec<Element>,
-    /// Source block, target block and target port.
-    wires: Vec<(&'static str, &'static str, &'static str)>,
+    /// Source block, target block, target port and label.
+    wires: Vec<[&'static str; 4]>,
 }
 
 impl Loop {
@@ -64,13 +64,13 @@ impl Loop {
                     .facing(Orientation::Left),
             ],
             wires: vec![
-                ("Setpoint", "Sum", "+"),
-                ("Sum", "Controller", "in"),
-                ("Controller", "K", "in"),
-                ("K", "Plant", "in"),
-                ("Plant", "Scope", "in"),
-                ("Plant", "Sensor", "in"),
-                ("Sensor", "Sum", "-"),
+                ["Setpoint", "Sum", "+", "r"],
+                ["Sum", "Controller", "in", "error"],
+                ["Controller", "K", "in", ""],
+                ["K", "Plant", "in", "u"],
+                ["Plant", "Scope", "in", "speed"],
+                ["Plant", "Sensor", "in", "speed"],
+                ["Sensor", "Sum", "-", "measured speed"],
             ],
         }
     }
@@ -102,9 +102,9 @@ impl Diagram for Loop {
         self.wires
             .iter()
             .enumerate()
-            .map(|(id, &(from, to, port))| {
+            .map(|(id, &[from, to, port, label])| {
                 let (source, target) = (Endpoint::new(from, "out"), Endpoint::new(to, port));
-                Wire::new(id, source, target, Route::Automatic)
+                Wire::new(id, source, target, Route::Automatic).with_label(label)
             })
     }
 

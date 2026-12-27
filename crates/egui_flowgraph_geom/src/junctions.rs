@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use crate::path::direction;
-use crate::{Diagram, EndpointOf, Path, Point, Routes, Scene, Side};
+use crate::{Diagram, EndpointOf, Path, Point, Rect, Routes, Scene, Side};
 
 /// Wires split into sections, so that a shared trunk is drawn once.
 ///
@@ -32,6 +32,14 @@ pub struct Stroke {
     pub points: Vec<Point>,
 }
 
+impl Stroke {
+    /// Returns whether the line touches the inside of `rect`.
+    pub(crate) fn crosses(&self, rect: &Rect) -> bool {
+        let mut pairs = self.points.windows(2);
+        pairs.any(|pair| Rect::from_corners(pair[0], pair[1]).overlaps(rect))
+    }
+}
+
 /// Point where wires from the same output separate, marked with a dot.
 ///
 /// Corners, crossings, and the end of a wire on top of another are not
@@ -53,16 +61,9 @@ impl Trunks {
     where
         D::WireId: Clone + Eq + Hash,
     {
-        let mut groups: HashMap<&EndpointOf<D>, Vec<(usize, &Path)>> = HashMap::new();
-        for (i, path) in routes.iter() {
-            if let Some(wire) = scene.wires().get(i) {
-                groups.entry(&wire.source).or_default().push((i, path));
-            }
-        }
-
         let mut trunks = Self::default();
-        for group in groups.values_mut() {
-            trunks.add(group);
+        for group in by_output(scene, routes) {
+            trunks.add(&group);
         }
         // The map has no defined order.
         trunks.strokes.sort_by_key(|stroke| stroke.wire);
@@ -76,13 +77,8 @@ impl Trunks {
         trunks
     }
 
-    /// Adds the wires of one output.
-    ///
-    /// After sorting, the longest section that a wire shares with any wire
-    /// before it is the one shared with its direct predecessor, as in a sorted
-    /// list of words. Comparing neighbours therefore finds every branch.
-    fn add(&mut self, group: &mut [(usize, &Path)]) {
-        group.sort_by(|(i, a), (j, b)| Split::new(a, b).order().then(i.cmp(j)));
+    /// Adds the wires of one output, in the order of [`by_output`].
+    fn add(&mut self, group: &[(usize, &Path)]) {
         let first = self.junctions.len();
         for (n, &(wire, path)) in group.iter().enumerate() {
             let points = path.points();
@@ -120,17 +116,40 @@ impl Trunks {
     }
 }
 
+/// Returns the paths of each output with the indices of their wires, the outputs in
+/// no particular order.
+///
+/// The paths of an output are sorted, so that the longest section that a wire
+/// shares with any wire before it is the one shared with its direct predecessor, as
+/// in a sorted list of words. Comparing neighbours therefore finds every branch.
+pub(crate) fn by_output<'r, D: Diagram>(
+    scene: &Scene<'_, D>,
+    routes: &'r Routes<D::WireId>,
+) -> Vec<Vec<(usize, &'r Path)>> {
+    let mut groups: HashMap<&EndpointOf<D>, Vec<(usize, &Path)>> = HashMap::new();
+    for (i, path) in routes.iter() {
+        if let Some(wire) = scene.wires().get(i) {
+            groups.entry(&wire.source).or_default().push((i, path));
+        }
+    }
+    let mut groups: Vec<_> = groups.into_values().collect();
+    for group in &mut groups {
+        group.sort_by(|(i, a), (j, b)| Split::new(a, b).order().then(i.cmp(j)));
+    }
+    groups
+}
+
 /// End of the section that two paths share from their common start.
-struct Split {
-    at: Point,
+pub(crate) struct Split {
+    pub(crate) at: Point,
     /// Index of the first point of the second path at or after `at`.
-    corner: usize,
+    pub(crate) corner: usize,
     /// Directions in which the paths continue; `None` where one ends.
     onwards: (Option<Side>, Option<Side>),
 }
 
 impl Split {
-    fn new(a: &Path, b: &Path) -> Self {
+    pub(crate) fn new(a: &Path, b: &Path) -> Self {
         let (a, b) = (a.points(), b.points());
         let onwards = |points: &[Point], i: usize| {
             points

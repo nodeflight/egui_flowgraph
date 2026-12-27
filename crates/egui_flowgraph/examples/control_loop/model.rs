@@ -49,6 +49,8 @@ pub struct Link {
     pub bends: Vec<Point>,
     /// The input reads the value of the previous step.
     pub delayed: bool,
+    /// Name of the signal; empty for a link without a label.
+    pub label: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -93,9 +95,10 @@ impl Diagram for ControlLoop {
     }
 
     fn wires(&self) -> impl Iterator<Item = WireOf<'_, Self>> {
-        self.links
-            .iter()
-            .map(|link| Wire::new(link.id, link.from, link.to, Route::from_bends(&link.bends)))
+        self.links.iter().map(|link| {
+            let route = Route::from_bends(&link.bends);
+            Wire::new(link.id, link.from, link.to, route).with_label(&link.label)
+        })
     }
 
     /// Connects equal types, and one wire per input.
@@ -145,17 +148,20 @@ impl ControlLoop {
         let sensor = model.add("Sensor", Kind::Sensor, (570, 230), (90, 50), Left);
         let scope = model.add("Scope", Kind::Scope, (730, 110), (70, 44), Right);
 
-        model.connect(Endpoint::new(setpoint, "out"), Endpoint::new(sum, "plus"));
-        model.connect(Endpoint::new(sum, "out"), Endpoint::new(gain, "in"));
-        model.connect(Endpoint::new(gain, "out"), Endpoint::new(integrator, "in"));
-        model.connect(
-            Endpoint::new(reset, "out"),
-            Endpoint::new(integrator, "reset"),
-        );
-        model.connect(Endpoint::new(integrator, "out"), Endpoint::new(plant, "in"));
-        model.connect(Endpoint::new(plant, "out"), Endpoint::new(scope, "in"));
-        model.connect(Endpoint::new(plant, "out"), Endpoint::new(sensor, "in"));
-        let feedback = model.connect(Endpoint::new(sensor, "out"), Endpoint::new(sum, "minus"));
+        let mut connect = |from, to, port, label: &str| {
+            let link = model.connect(Endpoint::new(from, "out"), Endpoint::new(to, port));
+            model.set_label(link, label.to_owned());
+            link
+        };
+        connect(setpoint, sum, "plus", "r");
+        connect(sum, gain, "in", "error");
+        connect(gain, integrator, "in", "");
+        connect(reset, integrator, "reset", "restart");
+        connect(integrator, plant, "in", "u");
+        // Links of one output with the same label show it once.
+        connect(plant, scope, "in", "speed");
+        connect(plant, sensor, "in", "speed");
+        let feedback = connect(sensor, sum, "minus", "measured speed");
         model.toggle_delay(feedback);
         model
     }
@@ -195,6 +201,7 @@ impl ControlLoop {
             to,
             bends: vec![],
             delayed: false,
+            label: String::new(),
         });
         id
     }
@@ -221,6 +228,7 @@ impl ControlLoop {
             let id = self.connect(from, to);
             let bends = link.bends.iter().map(|&bend| bend + offset).collect();
             self.set_bends(id, bends);
+            self.set_label(id, link.label);
             if link.delayed {
                 self.toggle_delay(id);
             }
@@ -259,6 +267,13 @@ impl ControlLoop {
     pub fn toggle_delay(&mut self, id: WireId) {
         if let Some(link) = self.link_mut(id) {
             link.delayed = !link.delayed;
+        }
+    }
+
+    /// Sets the name of the signal; an empty text removes the label.
+    pub fn set_label(&mut self, id: WireId, label: String) {
+        if let Some(link) = self.link_mut(id) {
+            link.label = label;
         }
     }
 

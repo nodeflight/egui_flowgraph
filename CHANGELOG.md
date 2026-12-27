@@ -34,6 +34,11 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
 - Block names that keep clear of port names and marks.
 - `BlockPainter::port_names`, the port names of a block with their places, for
   applications that paint their own blocks.
+- Labels of wires on free areas beside them, which keep clear of the texts and badges
+  that an `Appearance` paints. `Flowgraph::label_zoom` sets the zoom from which on they
+  appear. A label that is hidden or has no free place appears beside the pointer while
+  the pointer is on its wire.
+- `Appearance::paint_label` with `LabelPainter`, for another drawing of the labels.
 - Names of blocks, ports and buttons for screen readers.
 - Feature `serde` for the view, the selection and the settings of the panel.
 
@@ -48,6 +53,12 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
   together, down to half their size. The widget and the SVG export use it.
 - `svg_port_names` and `svg_text_width`, the places and the text widths of the SVG
   export, for applications that draw their own blocks in it.
+- `Wire::with_label` and `Wire::label`, the text of a wire. `Wire` has a private field
+  for it, so `Wire::new` is the only way to create one.
+- `place_wire_labels`, which places the labels clear of blocks, texts, marks and, where
+  possible, of crossing wires. Wires of one output with equal labels share one.
+- Labels of wires in the SVG export. `svg_wire_labels` returns their places, and
+  `SvgStyle::occupied` the areas that they keep clear of.
 - `wires_between`, the wires with both ends in a set of blocks.
 - `Scene::open_ports` and `PortRef::mark` for ports without a wire. The SVG export
   draws the same marks as the widget.

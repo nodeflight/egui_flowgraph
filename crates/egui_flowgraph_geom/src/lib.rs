@@ -24,6 +24,9 @@
 //! - A [`Path`] is the resolved geometry of a wire. [`Routes`] caches the paths
 //!   of all wires between frames, and [`Trunks`] finds the sections that wires
 //!   from the same output share.
+//! - [`Wire::with_label`] gives a wire a text, such as the name of its signal.
+//!   [`place_wire_labels`] finds free places beside the wires, and draws equal
+//!   labels of wires from the same output once.
 //! - [`hit_test`] returns the item at a point, [`nearest_port`] a port near it,
 //!   and [`enclosed`] the items inside a rectangle. [`bounds`] returns the
 //!   rectangle around the diagram.
@@ -135,6 +138,7 @@
 mod arrange;
 mod hit;
 mod junctions;
+mod labels;
 mod maze;
 mod model;
 mod names;
@@ -154,6 +158,7 @@ mod testing;
 pub use arrange::{Alignment, BlockMove};
 pub use hit::{Enclosed, Hit, HitOf, bounds, enclosed, hit_test, nearest_port};
 pub use junctions::{Junction, Stroke, Trunks};
+pub use labels::{WireLabel, WireLabels, place_wire_labels};
 pub use maze::MazeRouter;
 pub use model::{
     Bends, Block, BlockOf, DEFAULT_MIN_SIZE, Diagram, Direction, Endpoint, EndpointOf, Port,
@@ -170,7 +175,7 @@ pub use simplify::RouteChange;
 pub use snap::{Axis, Guide, Snap, Snapping};
 pub use svg::{
     BlockBody, DefaultStyle, SvgElements, SvgStyle, WireStyle, escape_xml, render_svg,
-    svg_port_names, svg_text_width,
+    svg_port_names, svg_text_width, svg_wire_labels,
 };
 
 /// Compiles the code of the README.

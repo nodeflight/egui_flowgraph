@@ -5,6 +5,7 @@ use std::hash::Hash;
 
 use crate::Viewport;
 use crate::geom::{Corner, Diagram, Enclosed, Endpoint, Hit, Point, Routes, Scene};
+use crate::labels::LabelCache;
 
 /// View and selection of one flowgraph.
 ///
@@ -12,7 +13,7 @@ use crate::geom::{Corner, Diagram, Enclosed, Endpoint, Hit, Point, Routes, Scene
 /// [`Flowgraph::new`](crate::Flowgraph::new). `B`, `P` and `W` are the block, port
 /// and wire ids of the diagram.
 ///
-/// The value also holds the route cache and the drag in progress. They are
+/// The value also holds the caches of routes and labels, and the drag in progress. They are
 /// derived or short-lived, so the application cannot access them, and the
 /// feature `serde` leaves them out.
 #[derive(Debug, Clone)]
@@ -50,6 +51,7 @@ impl<B, P, W> Default for FlowgraphState<B, P, W> {
 #[derive(Debug, Clone)]
 pub(crate) struct Session<B, P, W> {
     pub(crate) routes: Routes<W>,
+    pub(crate) labels: LabelCache,
     pub(crate) drag: Option<Drag<B, P, W>>,
 }
 
@@ -57,6 +59,7 @@ impl<B, P, W> Default for Session<B, P, W> {
     fn default() -> Self {
         Self {
             routes: Routes::default(),
+            labels: LabelCache::default(),
             drag: None,
         }
     }
@@ -297,6 +300,7 @@ mod tests {
             selection: Selection::new([7], ["wire".to_owned()]),
             session: Session {
                 routes: Routes::new(),
+                labels: LabelCache::default(),
                 drag: Some(Drag::Pan {
                     grabbed: Point::default(),
                 }),

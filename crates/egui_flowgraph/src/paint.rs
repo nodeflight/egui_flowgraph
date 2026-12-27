@@ -1,14 +1,19 @@
 //! Painting of grid, blocks, wires and marquee.
 
-use egui::{Align2, Color32, Mesh, Painter, Pos2, Shape, Stroke, StrokeKind, Visuals, pos2, vec2};
+use egui::{Color32, Mesh, Painter, Pos2, Shape, Stroke, StrokeKind, Visuals, pos2, vec2};
 
-use crate::appearance::{accent, ink, paint_text, text_width, valid_font_size};
+use crate::appearance::{MIN_TEXT_SIZE, accent, ink, paint_placed, text_width, valid_font_size};
 use crate::edit::{LooseEnd, Wiring};
 use crate::geom::{
     Anchor, BlockOf, Corner, Diagram, Endpoint, EndpointOf, Guide, Junction, PORT_MARK_LENGTH,
-    Path, Point, PortRefOf, Rect, Routes, Scene, TextAlign, TextPlace, Trunks, WireOf,
+    Path, Point, PortRefOf, Rect, Routes, Scene, TextAlign, TextDirection, TextPlace, Trunks,
+    WireLabel, WireLabels, WireOf,
 };
-use crate::{Appearance, BlockPainter, ItemState, Transform, WirePainter, WireStyle};
+use crate::labels::{LabelCache, Occupied, SMALL_TEXT};
+use crate::{
+    Appearance, BlockPainter, ItemState, LabelPainter, LabelPosition, Transform, WirePainter,
+    WireStyle,
+};
 
 /// Smallest distance between grid dots on the screen, in points.
 const MIN_DOT_DISTANCE: f32 = 14.0;
@@ -29,6 +34,16 @@ const MIN_HANDLE_SEGMENT: f32 = 24.0;
 /// Radius of port rings on the screen, in points, up to a zoom of `1.0`.
 const PORT_RING_RADIUS: f32 = 5.5;
 
+/// Distance of a label at the pointer from the pointer, in points. Clears the wire
+/// under the pointer.
+const POINTER_DISTANCE: f32 = 12.0;
+
+/// Distance of a label below the pointer, beyond the picture of the pointer.
+const BELOW_POINTER: f32 = 24.0;
+
+/// Smallest height of a label at the pointer on the screen, in points.
+const MIN_POINTER_LABEL: f32 = 12.0;
+
 /// Inputs of a frame that all layers need.
 pub(crate) struct Paint<'a, D: Diagram> {
     pub(crate) painter: &'a Painter,
@@ -37,6 +52,8 @@ pub(crate) struct Paint<'a, D: Diagram> {
     pub(crate) appearance: &'a dyn Appearance<D>,
     pub(crate) scene: &'a Scene<'a, D>,
     pub(crate) routes: &'a Routes<D::WireId>,
+    /// Collects the texts that blocks and decorations paint.
+    pub(crate) occupied: &'a Occupied,
 }
 
 impl<D: Diagram> Paint<'_, D> {
@@ -112,7 +129,7 @@ impl<D: Diagram> Paint<'_, D> {
                 _ => self.painter,
             };
             let port_names =
-                block.place_port_names(font_size * 0.85, |text| text_width(painter, text));
+                block.place_port_names(font_size * SMALL_TEXT, |text| text_width(painter, text));
             self.appearance.paint_block(&BlockPainter {
                 painter,
                 transform: self.transform,
@@ -121,6 +138,7 @@ impl<D: Diagram> Paint<'_, D> {
                 visuals: self.visuals,
                 font_size,
                 port_names: &port_names,
+                occupied: self.occupied,
             });
             for name in &port_names {
                 self.port_name(painter, &name.place, &name.port.name);
@@ -140,20 +158,7 @@ impl<D: Diagram> Paint<'_, D> {
     }
 
     fn port_name(&self, painter: &Painter, place: &TextPlace, name: &str) {
-        paint_text(
-            painter,
-            &self.transform,
-            self.transform.to_screen(place.position),
-            match place.align {
-                TextAlign::Start => Align2::LEFT_CENTER,
-                TextAlign::Middle => Align2::CENTER_CENTER,
-                TextAlign::End => Align2::RIGHT_CENTER,
-            },
-            place.direction,
-            place.size,
-            name,
-            ink(self.visuals),
-        );
+        paint_placed(painter, &self.transform, place, name, ink(self.visuals));
     }
 
     fn dimmed_painter(&self) -> Painter {
@@ -180,8 +185,7 @@ impl<D: Diagram> Paint<'_, D> {
             .iter()
             .map(|wire| {
                 let state = state(&wire.id);
-                let style = self.appearance.wire_style(wire, self.visuals);
-                (state, style.highlighted(state, self.visuals))
+                (state, self.highlighted_style(wire, state))
             })
             .collect();
 
@@ -239,7 +243,118 @@ impl<D: Diagram> Paint<'_, D> {
             state,
             visuals: self.visuals,
             font_size,
+            occupied: self.occupied,
         });
+    }
+
+    /// Returns the style of a wire with its highlight.
+    fn highlighted_style(&self, wire: &WireOf<'_, D>, state: ItemState) -> WireStyle {
+        let style = self.appearance.wire_style(wire, self.visuals);
+        style.highlighted(state, self.visuals)
+    }
+
+    /// Returns the height of labels in canvas units.
+    fn label_size(&self) -> f32 {
+        valid_font_size(self.appearance.font_size()) * SMALL_TEXT
+    }
+
+    /// Returns whether labels stand beside their wires in this view, for the smallest
+    /// zoom that the application chose.
+    pub(crate) fn shows_labels(&self, zoom: f32) -> bool {
+        let scale = self.transform.scale();
+        scale >= zoom && self.label_size() * scale >= MIN_TEXT_SIZE
+    }
+
+    /// Returns the places of the labels. Follows [`blocks`](Paint::blocks) and
+    /// [`wires`](Paint::wires), which find the occupied areas.
+    pub(crate) fn place_labels<'c>(&self, cache: &'c mut LabelCache) -> &'c WireLabels {
+        cache.update(
+            self.scene,
+            self.routes,
+            self.label_size(),
+            |text| text_width(self.painter, text),
+            &self.occupied.rects(),
+        )
+    }
+
+    /// Returns whether the label of a wire stands beside it or a wire that shares it.
+    pub(crate) fn has_place(&self, labels: &LabelCache, wire: &D::WireId) -> bool {
+        let index = self.index(wire);
+        index.is_some_and(|index| !labels.is_left_out(index))
+    }
+
+    /// Paints labels beside their wires, dimmed while the user draws a wire. A
+    /// highlighted wire gives a shared label its style.
+    pub(crate) fn labels(
+        &self,
+        labels: &[WireLabel],
+        dimmed: bool,
+        state: impl Fn(&D::WireId) -> ItemState,
+    ) {
+        let painter = if dimmed {
+            self.dimmed_painter()
+        } else {
+            self.painter.clone()
+        };
+        for label in labels {
+            let wires = label.wires.iter().map(|&i| &self.scene.wires()[i]);
+            let wires = wires.map(|wire| (wire, state(&wire.id)));
+            // `min_by_key` returns the first of equal elements.
+            let highlighted = wires.min_by_key(|(_, state)| (!state.selected, !state.hovered));
+            if let Some((wire, state)) = highlighted {
+                self.label(
+                    &painter,
+                    wire,
+                    state,
+                    label.place,
+                    LabelPosition::BesideWire,
+                );
+            }
+        }
+    }
+
+    /// Paints the label of the wire under the pointer beside the pointer.
+    pub(crate) fn label_at_pointer(&self, id: &D::WireId, state: ItemState, pointer: Pos2) {
+        let Some(wire) = self.scene.wire(id) else {
+            return;
+        };
+        let Some(text) = wire.label() else {
+            return;
+        };
+        let scale = self.transform.scale();
+        let size = (self.label_size() * scale).max(MIN_POINTER_LABEL);
+        let extent = vec2(text_width(self.painter, text) * size, size);
+        let corner = beside_pointer(pointer, extent, self.painter.clip_rect());
+        let place = TextPlace {
+            position: self.transform.to_canvas(corner + vec2(0.0, extent.y * 0.5)),
+            align: TextAlign::Start,
+            direction: TextDirection::Level,
+            size: size / scale,
+            width: extent.x / scale,
+        };
+        self.label(self.painter, wire, state, place, LabelPosition::AtPointer);
+    }
+
+    fn label(
+        &self,
+        painter: &Painter,
+        wire: &WireOf<'_, D>,
+        state: ItemState,
+        place: TextPlace,
+        position: LabelPosition,
+    ) {
+        if let Some(text) = wire.label() {
+            self.appearance.paint_label(&LabelPainter {
+                painter,
+                transform: self.transform,
+                wire,
+                text,
+                place,
+                position,
+                style: &self.highlighted_style(wire, state),
+                visuals: self.visuals,
+            });
+        }
     }
 
     fn line(&self, points: &[Point], style: &WireStyle, arrow: f32) {
@@ -428,6 +543,20 @@ impl<D: Diagram> Wiring<D> {
     }
 }
 
+/// Returns the top left corner of a text of the size `extent` near the pointer: above
+/// it on the right, where neither a horizontal nor a vertical wire under the pointer
+/// runs through the text. Without room, the text moves to the left or below.
+fn beside_pointer(pointer: Pos2, extent: egui::Vec2, clip: egui::Rect) -> Pos2 {
+    let mut corner = pointer + vec2(POINTER_DISTANCE, -POINTER_DISTANCE - extent.y);
+    if corner.x + extent.x > clip.max.x - POINTER_DISTANCE {
+        corner.x = pointer.x - POINTER_DISTANCE - extent.x;
+    }
+    if corner.y < clip.min.y {
+        corner.y = pointer.y + BELOW_POINTER;
+    }
+    corner
+}
+
 /// Returns the lengths of dashes and gaps on the screen; `None` for a solid
 /// line.
 fn dash_pattern(dash: &[f32], scale: f32) -> Option<(Vec<f32>, Vec<f32>)> {
@@ -453,6 +582,19 @@ fn dash_pattern(dash: &[f32], scale: f32) -> Option<(Vec<f32>, Vec<f32>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn label_at_the_pointer_covers_neither_pointer_nor_wire() {
+        let clip = egui::Rect::from_min_size(pos2(10.0, 10.0), vec2(300.0, 200.0));
+        let extent = vec2(60.0, 12.0);
+        for (x, y) in [(100.0, 100.0), (305.0, 100.0), (100.0, 12.0), (305.0, 12.0)] {
+            let pointer = pos2(x, y);
+            let label = egui::Rect::from_min_size(beside_pointer(pointer, extent, clip), extent);
+            assert!(clip.contains_rect(label), "{label:?}");
+            assert!(!label.expand(6.0).x_range().contains(x), "{label:?}");
+            assert!(!label.expand(6.0).y_range().contains(y), "{label:?}");
+        }
+    }
 
     #[test]
     fn dash_lengths_alternate() {

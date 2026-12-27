@@ -18,6 +18,8 @@ can move.
 - **Wires:** automatic orthogonal routes, segments that the user drags into
   place, and junction dots where wires from one output separate. A wire drops
   bends that a moved block makes obsolete.
+- **Wire labels,** such as signal names, on free places beside the wires. Wires of one
+  output with equal labels share one. Labels without space appear at the pointer.
 - **Typed ports:** the application decides which ports connect. The widget marks
   the allowed targets while the user draws a wire. Ports without a wire show the
   direction of their signal.
@@ -158,7 +160,8 @@ cargo run -p egui_flowgraph --example control_loop
   crowded diagram, wires can cross more often than necessary, and a wire without a
   free way crosses a block or lies on another wire. The user can move its segments.
 - At the end of a drag, wires that the drag did not touch can take another way.
-- Wires have no labels of their own; decorations can paint text.
+- In a crowded diagram, some wire labels have no free place. They appear only while
+  the pointer is on the wire, and are missing in the SVG export.
 - Copy and paste, alignment and distribution of blocks are not included.
 - Tests run on Linux. Touch input, macOS and Windows are not tested.
 
