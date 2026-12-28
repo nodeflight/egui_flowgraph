@@ -8,8 +8,10 @@ on:
 permissions:
   contents: read
 
+# Each push gets a group of its own: a shared group holds one pending run at most,
+# so quick pushes would cancel builds even without cancel-in-progress.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
