@@ -141,7 +141,7 @@ impl<D: Diagram> Paint<'_, D> {
                 occupied: self.occupied,
             });
             for name in &port_names {
-                self.port_name(painter, &name.place, &name.port.name);
+                self.port_name(painter, &name.place, name.port.drawn_text());
             }
             for port in open {
                 // The wire being drawn, or the ring of an allowed port, takes the

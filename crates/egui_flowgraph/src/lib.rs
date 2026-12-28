@@ -217,6 +217,8 @@
 //!   [`PortNames::All`](geom::PortNames::All) shows them all. Crowded names at the
 //!   top or bottom are upright, and names that still overlap shrink, see
 //!   [`Block::place_port_names`](geom::Block::place_port_names).
+//! - [`Port::with_text`](geom::Port::with_text) draws another text in place of a port
+//!   name, such as a sign, or nothing. Accessible names keep the name.
 //! - A port without a wire has an open arrowhead that points into the block at an
 //!   input and out of it at an output.
 //! - An event that the application ignores leaves the diagram as it was. An

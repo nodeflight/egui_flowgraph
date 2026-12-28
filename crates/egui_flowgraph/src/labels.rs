@@ -72,7 +72,7 @@ fn key<D: Diagram>(
         point(block.rect.max(), &mut hasher);
         (block.orientation, block.port_names, block.ports.len()).hash(&mut hasher);
         for port in &block.ports {
-            (&port.id, &port.name, port.direction, port.side).hash(&mut hasher);
+            (&port.id, port.drawn_text(), port.direction, port.side).hash(&mut hasher);
             number(port.offset, &mut hasher);
         }
     }

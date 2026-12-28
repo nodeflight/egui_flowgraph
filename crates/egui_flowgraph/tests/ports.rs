@@ -4,7 +4,7 @@ mod common;
 
 use std::cell::RefCell;
 
-use egui_flowgraph::egui::{Theme, vec2};
+use egui_flowgraph::egui::{Shape, Theme, vec2};
 use egui_flowgraph::geom::{
     Block, BlockOf, Diagram, Direction, Endpoint, Orientation, Point, Port, PortNames, PortRefOf,
     Rect, Route, Side, TextDirection, TextPlace, Vec2, Wire, WireOf,
@@ -210,6 +210,38 @@ fn accessible_names_do_not_depend_on_the_drawn_ones() {
         for name in ["Right: in 0", "Right: out 1", "All sides: out 7"] {
             harness.get_by_label(name);
         }
+    }
+}
+
+/// Returns the texts that a frame paints.
+fn painted_texts(harness: &Harness<'_, State>) -> Vec<String> {
+    fn collect(shape: &Shape, texts: &mut Vec<String>) {
+        match shape {
+            Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+            Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, texts)),
+            _ => {}
+        }
+    }
+    let mut texts = vec![];
+    let shapes = harness.output().shapes.iter();
+    shapes.for_each(|clipped| collect(&clipped.shape, &mut texts));
+    texts
+}
+
+#[test]
+fn a_port_shows_its_text_and_keeps_its_name() {
+    let mut ports = ports();
+    let (_, _, _, single) = &mut ports.blocks[0];
+    *single = vec![
+        port(0, Direction::Input, Side::Left, 0.5).with_text("\u{2212}"),
+        port(1, Direction::Output, Side::Right, 0.5).with_text(""),
+    ];
+    ports.blocks.truncate(1);
+    ports.wires.clear();
+    let harness = harness(Theme::Light, ports);
+    assert_eq!(painted_texts(&harness), ["Right", "\u{2212}"]);
+    for name in ["Right: in 0", "Right: out 1"] {
+        harness.get_by_label(name);
     }
 }
 

@@ -92,8 +92,11 @@ pub enum Direction {
 pub struct Port<'a, P, T> {
     /// Id, unique within the block across inputs and outputs.
     pub id: P,
-    /// Name shown to the user.
+    /// Name shown to the user, also used as accessibility label.
     pub name: Cow<'a, str>,
+    /// Text drawn in the block in place of the name, such as a sign; an empty one
+    /// draws nothing. `None` draws the name.
+    pub text: Option<Cow<'a, str>>,
     /// Direction of the signal.
     pub direction: Direction,
     /// Side of the block while it faces right.
@@ -111,6 +114,7 @@ impl<'a, P, T> Port<'a, P, T> {
         Self {
             id,
             name: name.into(),
+            text: None,
             direction: Direction::Input,
             side: Side::Left,
             offset,
@@ -123,6 +127,7 @@ impl<'a, P, T> Port<'a, P, T> {
         Self {
             id,
             name: name.into(),
+            text: None,
             direction: Direction::Output,
             side: Side::Right,
             offset,
@@ -134,6 +139,21 @@ impl<'a, P, T> Port<'a, P, T> {
     pub fn on_side(mut self, side: Side) -> Self {
         self.side = side;
         self
+    }
+
+    /// Draws a text in the block in place of the name; an empty one draws nothing.
+    ///
+    /// Screen readers and [`PortRef`] still have the name. An application that draws
+    /// another text shows the name elsewhere, for example under the pointer.
+    pub fn with_text(mut self, text: impl Into<Cow<'a, str>>) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+
+    /// Returns the text that is drawn in the block: the one of
+    /// [`with_text`](Port::with_text), or the name.
+    pub fn drawn_text(&self) -> &str {
+        self.text.as_ref().unwrap_or(&self.name)
     }
 }
 

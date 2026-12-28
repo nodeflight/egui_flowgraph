@@ -53,6 +53,8 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
   together, down to half their size. The widget and the SVG export use it.
 - `svg_port_names` and `svg_text_width`, the places and the text widths of the SVG
   export, for applications that draw their own blocks in it.
+- `Port::with_text`, a text such as a sign that is drawn in place of the name, or
+  nothing. Accessible names keep the name.
 - `Wire::with_label` and `Wire::label`, the text of a wire. `Wire` has a private field
   for it, so `Wire::new` is the only way to create one.
 - `place_wire_labels`, which places the labels clear of blocks, texts, marks and, where

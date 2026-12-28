@@ -90,7 +90,7 @@ impl TextPlace {
 /// [`Block::place_port_names`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct PortName<'a, P, T> {
-    /// The port, which contains the name.
+    /// The port. [`Port::drawn_text`] is the text at the place.
     pub port: &'a Port<'a, P, T>,
     /// Place of the name on the canvas.
     pub place: TextPlace,
@@ -103,7 +103,8 @@ impl<B, P, T> Block<'_, B, P, T> {
     /// `size` is the height of port names that have enough space, and `width`
     /// returns the width of a text at the size `1.0`. The list contains the
     /// ports according to [`shows_port_names`](Block::shows_port_names), except
-    /// those with an empty name.
+    /// those that draw an empty text. A port with a [`text`](Port::text) has it in
+    /// place of the name.
     ///
     /// - Names on the left and right are level.
     /// - Names at the top are level, unless two of them would overlap. Then all
@@ -123,12 +124,12 @@ impl<B, P, T> Block<'_, B, P, T> {
     ) -> Vec<PortName<'_, P, T>> {
         let ports = self.ports.iter();
         let names: Vec<_> = ports
-            .filter(|port| !port.name.is_empty() && self.shows_port_names(port.direction))
+            .filter(|port| !port.drawn_text().is_empty() && self.shows_port_names(port.direction))
             .map(|port| {
                 (
                     port,
                     self.orientation.canvas_side(port.side),
-                    width(&port.name),
+                    width(port.drawn_text()),
                 )
             })
             .collect();
@@ -333,6 +334,22 @@ mod tests {
         let block = block(rect(0.0, 0.0, 40.0, 20.0), &ports);
         assert_eq!(directions(&block), [Level]);
         assert_eq!(size(&block), 10.0);
+    }
+
+    #[test]
+    fn a_text_takes_the_place_of_the_name() {
+        let ports = [(Left, 0.5, "negative"), (Bottom, 0.5, "positive")];
+        let mut block = block(rect(0.0, 0.0, 40.0, 40.0), &ports);
+        let sign = block.ports.remove(0).with_text("-");
+        block.ports.insert(0, sign);
+        assert_eq!(block.ports[0].drawn_text(), "-");
+        assert_eq!(block.ports[0].name, "negative");
+        assert_eq!(block.ports[1].drawn_text(), "positive");
+        assert_eq!(places(&block)[0].rect(), rect(4.0, 15.0, 5.0, 10.0));
+
+        let hidden = block.ports.remove(1).with_text("");
+        block.ports.push(hidden);
+        assert_eq!(places(&block).len(), 1);
     }
 
     #[test]

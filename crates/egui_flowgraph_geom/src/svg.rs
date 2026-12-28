@@ -216,7 +216,7 @@ pub fn render_svg<D: Diagram>(
             BlockBody::Custom(elements) => canvas.line(&elements),
         }
         for PortName { port, place } in &port_names {
-            canvas.text(place, &port.name);
+            canvas.text(place, port.drawn_text());
         }
         occupied.extend(style.occupied(block));
     }
@@ -614,6 +614,18 @@ mod tests {
     }
 
     #[test]
+    fn a_port_shows_its_text_in_place_of_the_name() {
+        let rect = Rect::from_corners(Point::default(), Point::new(40.0, 40.0));
+        let ports = ["-", ""].map(|text| Port::input(0, "name", 0.5, ()).with_text(text));
+        let block = Block::<u8, u8, ()>::new(0, "B", rect, Orientation::Right, ports)
+            .with_port_names(crate::PortNames::All);
+        let names = svg_port_names(&block, 12.0);
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].port.drawn_text(), "-");
+        assert_eq!(names[0].place.width, 9.0 * 0.58);
+    }
+
+    #[test]
     fn crowded_names_are_upright_and_inside_the_view() {
         let ports = [0.4, 0.6].map(|at| Port::input(0, "long name", at, ()).on_side(Side::Top));
         // The names are 46.98 long and leave the block at the bottom.
@@ -626,7 +638,7 @@ mod tests {
             font: 12.0,
         };
         for PortName { port, place } in &names {
-            canvas.text(place, &port.name);
+            canvas.text(place, port.drawn_text());
         }
         let expected = r#"<text x="40" y="6.75" font-size="9" text-anchor="end" transform="rotate(-90 40 3.6)">long name</text>
 <text x="60" y="6.75" font-size="9" text-anchor="end" transform="rotate(-90 60 3.6)">long name</text>
