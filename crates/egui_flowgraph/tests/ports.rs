@@ -4,13 +4,14 @@ mod common;
 
 use std::cell::RefCell;
 
-use egui_flowgraph::egui::{Shape, Theme, vec2};
+use egui_flowgraph::egui::{Sense, Shape, Theme, Ui, vec2};
 use egui_flowgraph::geom::{
     Block, BlockOf, Diagram, Direction, Endpoint, Orientation, Point, Port, PortNames, PortRefOf,
     Rect, Route, Side, TextDirection, TextPlace, Vec2, Wire, WireOf,
 };
 use egui_flowgraph::{
-    Appearance, BlockPainter, Flowgraph, FlowgraphState, View, ViewPanel, Viewport,
+    Appearance, BlockPainter, DefaultAppearance, Flowgraph, FlowgraphState, View, ViewPanel,
+    Viewport, paint_blocks,
 };
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -252,6 +253,45 @@ fn hovered_port_shows_its_direction() {
     harness.hover_at(output);
     harness.run();
     snapshot(&mut harness, "ports_hover");
+}
+
+/// Returns the shapes of a frame with a view of the test diagram without wires.
+fn shapes(show: impl Fn(&mut Ui, &Ports, View)) -> Vec<Shape> {
+    let ports = Ports {
+        wires: vec![],
+        ..ports()
+    };
+    let view = View::new(Point::new(400.0, 100.0), 0.8);
+    let mut harness = Harness::builder()
+        .with_size(vec2(860.0, 300.0))
+        .build_ui(|ui| show(ui, &ports, view));
+    harness.run();
+    let shapes = harness.output().shapes.iter();
+    let shapes = shapes.map(|clipped| clipped.shape.clone());
+    shapes.filter(|shape| *shape != Shape::Noop).collect()
+}
+
+#[test]
+fn blocks_look_the_same_without_the_widget() {
+    let mut widget = shapes(|ui, ports, view| {
+        let mut state = State::default();
+        state.viewport = Viewport::View(view);
+        let widget = Flowgraph::new(ports, &mut state).grid(None);
+        widget.view_panel(ViewPanel::Hidden).show(ui);
+    });
+    let alone = shapes(|ui, ports, view| {
+        let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let transform = view.transform(rect);
+        let painter = ui.painter_at(rect);
+        paint_blocks(ports, &DefaultAppearance, &painter, transform, ui.visuals());
+    });
+    // The blocks have at least an outline, a name and the marks of two ports.
+    assert!(alone.len() > 4 * ports().blocks.len());
+    // The widget adds its background.
+    let same = widget.iter().zip(&alone).take_while(|(a, b)| a == b);
+    let background = widget.remove(same.count());
+    assert!(matches!(background, Shape::Rect(_)));
+    assert!(widget == alone);
 }
 
 /// Records the places of the port names of all blocks in a frame.

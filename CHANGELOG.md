@@ -32,6 +32,8 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
 - Marks at ports without a wire, which show the direction of the signal. Rings on
   hovered ports and on allowed targets of a connection contain the same mark.
 - Block names that keep clear of port names and marks.
+- `paint_blocks`, which paints the blocks of a diagram without the widget, for example
+  in a palette of new blocks.
 - `BlockPainter::port_names`, the port names of a block with their places, for
   applications that paint their own blocks.
 - Labels of wires on free areas beside them, which keep clear of the texts and badges

@@ -624,6 +624,7 @@ pub use appearance::{
 };
 pub use controls::{ViewButton, ViewButtons, ViewControls, ViewItems, ViewPanel};
 pub use event::{Action, Event, EventOf};
+pub use paint::paint_blocks;
 pub use state::{FlowgraphState, Selection};
 pub use view::{Transform, View, Viewport};
 pub use widget::{Flowgraph, FlowgraphResponse};

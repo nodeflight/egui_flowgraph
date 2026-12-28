@@ -44,6 +44,51 @@ const BELOW_POINTER: f32 = 24.0;
 /// Smallest height of a label at the pointer on the screen, in points.
 const MIN_POINTER_LABEL: f32 = 12.0;
 
+/// Paints the blocks of a diagram as [`Flowgraph`](crate::Flowgraph) does, without the
+/// widget, for example in a palette of new blocks.
+///
+/// The background, the wires and their labels are left out. Every block is neither
+/// selected nor under the pointer, and a port without a wire has its mark. The caller
+/// clips the painter and gives the area its response.
+///
+/// [`View::transform`](crate::View::transform) creates the transform.
+///
+/// # Example
+///
+/// ```
+/// use egui_flowgraph::geom::{Diagram, Rect};
+/// use egui_flowgraph::{DefaultAppearance, View, egui, paint_blocks};
+///
+/// /// Shows a diagram whose blocks lie within `content` as a button.
+/// fn picture<D: Diagram>(ui: &mut egui::Ui, diagram: &D, content: Rect) -> egui::Response {
+///     let (rect, response) = ui.allocate_exact_size(egui::vec2(120.0, 80.0), egui::Sense::CLICK);
+///     if ui.is_rect_visible(rect) {
+///         let transform = View::fit(content, rect.size()).transform(rect);
+///         let painter = ui.painter_at(rect);
+///         paint_blocks(diagram, &DefaultAppearance, &painter, transform, ui.visuals());
+///     }
+///     response
+/// }
+/// ```
+pub fn paint_blocks<D: Diagram>(
+    diagram: &D,
+    appearance: &dyn Appearance<D>,
+    painter: &Painter,
+    transform: Transform,
+    visuals: &Visuals,
+) {
+    let paint = Paint {
+        painter,
+        transform,
+        visuals,
+        appearance,
+        scene: &Scene::new(diagram),
+        routes: &Routes::default(),
+        occupied: &Occupied::default(),
+    };
+    paint.blocks(None, |_| ItemState::default());
+}
+
 /// Inputs of a frame that all layers need.
 pub(crate) struct Paint<'a, D: Diagram> {
     pub(crate) painter: &'a Painter,
