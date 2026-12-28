@@ -7,11 +7,12 @@ use egui::{AsIdSalt, IdSalt, Response, Role, Sense, Ui, UiBuilder, WidgetInfo, v
 
 use crate::controls::{place_panel, pointer_on_panel, show_panel};
 use crate::edit::{Edit, Overlay};
+use crate::fade::Fade;
 use crate::geom::{BlockOf, Corner, DEFAULT_STUB, Diagram, Hit, MazeRouter, Router, Scene, bounds};
 use crate::interact::{Interaction, Outcome, cursor, hovered, resizable_block, select_block};
 use crate::labels::Occupied;
 use crate::paint::Paint;
-use crate::state::{Drag, Item};
+use crate::state::{Drag, Item, Session};
 use crate::{
     Appearance, DefaultAppearance, Event, EventOf, FlowgraphState, ItemState, Transform, View,
     ViewButtons, ViewItems, ViewPanel, Viewport,
@@ -241,8 +242,19 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
         if edit.is_some() {
             let routes = &mut state.session.routes;
             routes.update_during_drag(&scene, self.router);
+            state.session.fade = if state.session.drag.is_none() {
+                Fade::released(&scene, &state.session.routes)
+            } else {
+                Fade::Idle
+            };
         } else if was_editing {
             state.session.routes.update(&scene, self.router);
+        }
+        let now = ui.input(|i| i.time);
+        let animation_time = ui.style().animation_time;
+        if edit.is_none() {
+            let Session { fade, routes, .. } = &mut state.session;
+            fade.advance(&scene, routes, self.router, now, animation_time);
         }
         if is_sized {
             state.viewport = Viewport::View(view);
@@ -291,7 +303,11 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
                 selected: state.selection.contains_wire(id),
                 hovered: matches!(hovered_item, Some(Item::Wire(hovered)) if hovered == id),
             };
-            paint.wires(wiring.is_some(), wire_state);
+            let fading = state.session.fade.routes(now, animation_time);
+            if fading.is_some() {
+                ui.ctx().request_repaint();
+            }
+            paint.wires(wiring.is_some(), fading, wire_state);
             let has_labels = paint.shows_labels(self.label_zoom);
             if has_labels {
                 let labels = paint.place_labels(&mut state.session.labels);

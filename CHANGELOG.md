@@ -24,6 +24,8 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
   Ctrl+D. They list the selected blocks and all wires between them. The
   application owns the contents of the clipboard. `Action::event` takes the diagram
   to find these wires.
+- Wires that fade over from their route during a drag to the settled one after it. The
+  `animation_time` of the egui style sets the duration, and `0.0` switches the fade off.
 - Events for double-click and context menu.
 - Trait `Appearance` for block symbols, wire styles and wire decorations.
 - Buttons for zoom and fit, as a panel over the canvas (`ViewPanel`) or in a

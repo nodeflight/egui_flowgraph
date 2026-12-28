@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::hash::Hash;
 
 use crate::Viewport;
+use crate::fade::Fade;
 use crate::geom::{Corner, Diagram, Enclosed, Endpoint, Hit, Point, Routes, Scene};
 use crate::labels::LabelCache;
 
@@ -13,9 +14,9 @@ use crate::labels::LabelCache;
 /// [`Flowgraph::new`](crate::Flowgraph::new). `B`, `P` and `W` are the block, port
 /// and wire ids of the diagram.
 ///
-/// The value also holds the caches of routes and labels, and the drag in progress. They are
-/// derived or short-lived, so the application cannot access them, and the
-/// feature `serde` leaves them out.
+/// The value also holds the caches of routes and labels, the drag in progress, and the
+/// routes that fade out after it. They are derived or short-lived, so the application
+/// cannot access them, and the feature `serde` leaves them out.
 #[derive(Debug, Clone)]
 #[cfg_attr(
     feature = "serde",
@@ -53,6 +54,7 @@ pub(crate) struct Session<B, P, W> {
     pub(crate) routes: Routes<W>,
     pub(crate) labels: LabelCache,
     pub(crate) drag: Option<Drag<B, P, W>>,
+    pub(crate) fade: Fade<B, W>,
 }
 
 impl<B, P, W> Default for Session<B, P, W> {
@@ -61,6 +63,7 @@ impl<B, P, W> Default for Session<B, P, W> {
             routes: Routes::default(),
             labels: LabelCache::default(),
             drag: None,
+            fade: Fade::Idle,
         }
     }
 }
@@ -304,6 +307,7 @@ mod tests {
                 drag: Some(Drag::Pan {
                     grabbed: Point::default(),
                 }),
+                fade: Fade::Idle,
             },
         };
         let text = serde_json::to_string(&state).unwrap();

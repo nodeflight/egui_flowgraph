@@ -1,9 +1,12 @@
 //! Painting of grid, blocks, wires and marquee.
 
+use std::hash::Hash;
+
 use egui::{Color32, Mesh, Painter, Pos2, Shape, Stroke, StrokeKind, Visuals, pos2, vec2};
 
 use crate::appearance::{MIN_TEXT_SIZE, accent, ink, paint_placed, text_width, valid_font_size};
 use crate::edit::{LooseEnd, Wiring};
+use crate::fade::FadingRoutes;
 use crate::geom::{
     Anchor, BlockOf, Corner, Diagram, Endpoint, EndpointOf, Guide, Junction, PORT_MARK_LENGTH,
     Path, Point, PortRefOf, Rect, Routes, Scene, TextAlign, TextDirection, TextPlace, Trunks,
@@ -87,6 +90,72 @@ pub fn paint_blocks<D: Diagram>(
         occupied: &Occupied::default(),
     };
     paint.blocks(None, |_| ItemState::default());
+}
+
+/// Lines of the wires: the settled routes, and those that fade out below them.
+struct Layers<'a, W> {
+    painter: &'a Painter,
+    settled: Layer<'a, W>,
+    /// Earlier routes, with the painters for lines that only one of the two layers has.
+    fading: Option<(Layer<'a, W>, [Painter; 2])>,
+}
+
+struct Layer<'a, W> {
+    routes: &'a Routes<W>,
+    trunks: Trunks,
+}
+
+impl<'a, W: Clone + Eq + Hash> Layers<'a, W> {
+    fn new<D: Diagram<WireId = W>>(
+        paint: &Paint<'a, D>,
+        fading: Option<FadingRoutes<'a, W>>,
+    ) -> Self {
+        let layer = |routes| Layer {
+            routes,
+            trunks: Trunks::new(paint.scene, routes),
+        };
+        Self {
+            painter: paint.painter,
+            settled: layer(paint.routes),
+            fading: fading.map(|fading| {
+                let painters = fading.opacities().map(|opacity| {
+                    let mut painter = paint.painter.clone();
+                    painter.multiply_opacity(opacity);
+                    painter
+                });
+                (layer(fading.before), painters)
+            }),
+        }
+    }
+
+    /// Calls `paint` for every item, with the opacity of its layer. An item that both
+    /// layers have is painted once and opaque.
+    fn for_each<'l, T: Copy + PartialEq + 'l>(
+        &'l self,
+        items: impl Fn(&'l Layer<'a, W>) -> Vec<T>,
+        paint: impl Fn(&Painter, T),
+    ) {
+        let settled = items(&self.settled);
+        let Some((earlier, [earlier_painter, settled_painter])) = &self.fading else {
+            settled
+                .into_iter()
+                .for_each(|item| paint(self.painter, item));
+            return;
+        };
+        let earlier = items(earlier);
+        for &item in earlier.iter().filter(|item| !settled.contains(item)) {
+            paint(earlier_painter, item);
+        }
+        for item in settled {
+            let is_common = earlier.contains(&item);
+            let painter = if is_common {
+                self.painter
+            } else {
+                settled_painter
+            };
+            paint(painter, item);
+        }
+    }
 }
 
 /// Inputs of a frame that all layers need.
@@ -212,15 +281,21 @@ impl<D: Diagram> Paint<'_, D> {
         painter
     }
 
-    /// Paints the wires, dimmed while the user draws another one.
-    pub(crate) fn wires(&self, dimmed: bool, state: impl Fn(&D::WireId) -> ItemState) {
+    /// Paints the wires, dimmed while the user draws another one. The lines of
+    /// `fading` fade out while those of the settled routes appear.
+    pub(crate) fn wires(
+        &self,
+        dimmed: bool,
+        fading: Option<FadingRoutes<'_, D::WireId>>,
+        state: impl Fn(&D::WireId) -> ItemState,
+    ) {
         if dimmed {
             let painter = self.dimmed_painter();
             let paint = Paint {
                 painter: &painter,
                 ..*self
             };
-            paint.wires(false, state);
+            paint.wires(false, fading, state);
             return;
         }
         let font_size = valid_font_size(self.appearance.font_size());
@@ -235,13 +310,16 @@ impl<D: Diagram> Paint<'_, D> {
             .collect();
 
         let arrow = font_size * 0.65;
-        let trunks = Trunks::new(self.scene, self.routes);
-        for stroke in &trunks.strokes {
-            let (state, style) = &wires[stroke.wire];
-            if !state.is_highlighted() {
-                self.line(&stroke.points, style, arrow);
-            }
-        }
+        let layers = Layers::new(self, fading);
+        layers.for_each(
+            |layer| layer.trunks.strokes.iter().collect(),
+            |painter, stroke| {
+                let (state, style) = &wires[stroke.wire];
+                if !state.is_highlighted() {
+                    self.line(painter, &stroke.points, style, arrow);
+                }
+            },
+        );
         for (i, path) in self.routes.iter() {
             let (state, style) = &wires[i];
             if !state.is_highlighted() {
@@ -251,20 +329,25 @@ impl<D: Diagram> Paint<'_, D> {
         // A highlighted wire covers the trunk that it shares with others, so
         // that all of it stands out. Selected wires come last.
         for selected in [false, true] {
-            for (i, path) in self.routes.iter() {
-                let (state, style) = &wires[i];
-                if state.is_highlighted() && state.selected == selected {
-                    self.line(path.points(), style, arrow);
-                    self.arrowhead(path.target(), arrow, style);
-                }
-            }
+            layers.for_each(
+                |layer| layer.routes.iter().collect(),
+                |painter, (i, path)| {
+                    let (state, style) = &wires[i];
+                    if state.is_highlighted() && state.selected == selected {
+                        self.line(painter, path.points(), style, arrow);
+                        self.arrowhead(path.target(), arrow, style);
+                    }
+                },
+            );
         }
-        for &Junction { position, wire } in &trunks.junctions {
-            let position = self.transform.to_screen(position);
-            let radius = font_size * 0.25 * self.transform.scale();
-            self.painter
-                .circle_filled(position, radius, wires[wire].1.color);
-        }
+        layers.for_each(
+            |layer| layer.trunks.junctions.iter().collect(),
+            |painter, &Junction { position, wire }| {
+                let position = self.transform.to_screen(position);
+                let radius = font_size * 0.25 * self.transform.scale();
+                painter.circle_filled(position, radius, wires[wire].1.color);
+            },
+        );
         for (i, path) in self.routes.iter() {
             let (state, style) = &wires[i];
             self.decorate(i, path, *state, style, font_size);
@@ -402,7 +485,7 @@ impl<D: Diagram> Paint<'_, D> {
         }
     }
 
-    fn line(&self, points: &[Point], style: &WireStyle, arrow: f32) {
+    fn line(&self, painter: &Painter, points: &[Point], style: &WireStyle, arrow: f32) {
         let stroke = style.stroke(&self.transform);
         let mut points: Vec<Pos2> = points
             .iter()
@@ -419,11 +502,11 @@ impl<D: Diagram> Paint<'_, D> {
         }
         match dash_pattern(&style.dash, self.transform.scale()) {
             None => {
-                self.painter.add(Shape::line(points, stroke));
+                painter.add(Shape::line(points, stroke));
             }
             Some((dashes, gaps)) => {
                 let shapes = Shape::dashed_line_with_offset(&points, stroke, &dashes, &gaps, 0.0);
-                self.painter.extend(shapes);
+                painter.extend(shapes);
             }
         }
     }
@@ -495,7 +578,7 @@ impl<D: Diagram> Paint<'_, D> {
                 ..style.highlighted(selected, self.visuals)
             };
             let arrow = valid_font_size(self.appearance.font_size()) * 0.65;
-            self.line(path.points(), &style, arrow);
+            self.line(self.painter, path.points(), &style, arrow);
             self.arrowhead(path.target(), arrow, &style);
         }
     }

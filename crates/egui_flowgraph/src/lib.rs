@@ -277,6 +277,12 @@
 //! drag that is cancelled or changes nothing gives none. An application with
 //! undo therefore makes one step of each event that changes its model.
 //!
+//! During a drag, only the wires in its way get new routes. After its end, the widget
+//! routes the whole diagram, and wires that change fade over from their earlier route.
+//! The duration is 0.75 times the [`animation_time`](egui::Style::animation_time) of
+//! the style, which is 0.15 s by default, and `0.0` switches the fade off. Everything
+//! except the lines, such as labels and clicks, uses the new routes at once.
+//!
 //! | Event | The application |
 //! | - | - |
 //! | [`SelectionChanged`](Event::SelectionChanged) | Updates what depends on the selection |
@@ -608,6 +614,7 @@ mod appearance;
 mod controls;
 mod edit;
 mod event;
+mod fade;
 mod interact;
 mod labels;
 mod paint;
