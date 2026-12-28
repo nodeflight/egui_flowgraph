@@ -339,12 +339,23 @@ impl<D: Diagram> BlockPainter<'_, D> {
     /// Paints a text at a canvas position. `size` is its height in canvas
     /// units. Wire labels keep clear of the text.
     pub fn text(&self, position: Point, align: Align2, size: f32, text: &str) {
+        self.colored_text(position, align, size, text, self.text_color());
+    }
+
+    /// Does the same as [`text`](Self::text) in another colour.
+    pub fn colored_text(
+        &self,
+        position: Point,
+        align: Align2,
+        size: f32,
+        text: &str,
+        color: Color32,
+    ) {
         let covered = text_rect(self.painter, position, align, size, text);
         if !self.block.rect.contains_rect(&covered) {
             self.occupied.add(covered);
         }
         let position = self.transform.to_screen(position);
-        let color = self.text_color();
         paint_text(
             self.painter,
             &self.transform,
