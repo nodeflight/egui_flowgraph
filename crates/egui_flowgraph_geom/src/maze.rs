@@ -1,7 +1,7 @@
 //! Router that searches a grid of lines around blocks and wires.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::path::{direction, is_horizontal, midpoint, positive_stub, push_simplified};
@@ -35,7 +35,9 @@ use crate::{
 /// result is therefore good and not optimal.
 ///
 /// During a drag, a wire keeps the shape of its
-/// [previous path](RouteRequest::previous) until another one is clearly cheaper.
+/// [previous path](RouteRequest::previous) while that shape is clear of blocks and
+/// costs at most about twice as much as the cheapest one. Where every way leads
+/// through a block, the limit on the cost alone decides.
 ///
 /// Every finite coordinate is valid. Where the cost exceeds the range of the search,
 /// from a length of about 2^24 stubs on, or where the diagram has too many lines to
@@ -66,23 +68,43 @@ impl MazeRouter {
         // without the previous path finds its place, which the wire also has after
         // the drag.
         if previous.corners().len() <= 2 {
-            let unbiased = RouteRequest {
+            let fresh = RouteRequest {
                 previous: None,
                 ..*request
             };
-            let near = Search::new(&unbiased, self)?.near();
-            if let Some((points, true)) = near
-                && follows(&points, previous, positive_stub(self.stub))
+            let search = Search::new(&fresh, self)?;
+            if let Some(near) = search.near()
+                && follows(&near.points, previous, positive_stub(self.stub))
+                && !search.enters_block(&near.points)
             {
-                return Some(points);
+                return Some(near.points);
             }
         }
         let previous = stretched(previous, request, positive_stub(self.stub));
-        let biased = RouteRequest {
+        let request = RouteRequest {
             previous: previous.as_ref(),
             ..*request
         };
-        Search::new(&biased, self)?.run()
+        let search = Search::new(&request, self)?;
+        let Some(previous) = &previous else {
+            return search.run();
+        };
+        let grid = Grid::new(&search, Scope::Near);
+        let near = grid.as_ref().and_then(|grid| grid.search(&search));
+        let kept = grid.as_ref().and_then(|grid| grid.cost(&search, previous));
+        let is_acceptable = near.as_ref().zip(kept).is_some_and(|(near, kept)| {
+            let limit = near.cost.saturating_mul(KEPT_FACTOR);
+            kept <= limit.saturating_add(KEPT_MARGIN)
+        });
+        let is_free = !search.enters_block(previous.points());
+        if is_acceptable && is_free {
+            return Some(previous.points().to_vec());
+        }
+        let best = search.beyond(near)?;
+        if is_acceptable && search.enters_block(&best) {
+            return Some(previous.points().to_vec());
+        }
+        Some(best)
     }
 }
 
@@ -146,10 +168,14 @@ const NEAR_BLOCK: f32 = 6.0;
 /// Closer to a block than a stub.
 const BESIDE_BLOCK: f32 = 0.3;
 
-/// Additional costs of leaving the path from the previous frame of a drag. They
-/// keep the wire from jumping between shapes of similar cost.
-const OFF_PREVIOUS: f32 = 0.5;
-const NEW_BEND: Cost = STUB * 2;
+/// Limit on the cost of the shape from the previous frame of a drag, relative to the
+/// cheapest wire. The costs of closeness change with every step of a block, by more
+/// than a fixed cost for a new shape could outweigh. A higher factor keeps detours
+/// when a much shorter way is free.
+const KEPT_FACTOR: Cost = 2;
+
+/// Added to the limit, so that short wires tolerate an additional bend as well.
+const KEPT_MARGIN: Cost = STUB * 4;
 
 /// Fraction of the cost that a wire pays for the trunk that it shares.
 const SHARED: Cost = 4;
@@ -270,15 +296,29 @@ impl<'a> Search<'a> {
 
     /// Returns the points of the best wire; `None` if no search finds one.
     fn run(&self) -> Option<Vec<Point>> {
-        let near = self.near();
+        self.beyond(self.near())
+    }
+
+    /// Returns the points of the best wire in the surroundings of the ports, even if
+    /// it passes through a block.
+    fn near(&self) -> Option<Found> {
+        Grid::new(self, Scope::Near)?.search(self)
+    }
+
+    /// Returns the points of `near` if it is clear of blocks, and of the best wire
+    /// from a wider search otherwise.
+    fn beyond(&self, near: Option<Found>) -> Option<Vec<Point>> {
+        let near = near.map(|found| found.points);
+        if near
+            .as_ref()
+            .is_some_and(|points| !self.enters_block(points))
+        {
+            return near;
+        }
         let is_covered = |exit: &Exit| {
             let end = Rect::from_corners(exit.end, exit.end);
             let mut obstacles = self.request.obstacles.iter();
             obstacles.any(|rect| rect.overlaps(&end))
-        };
-        let near = match near {
-            Some((points, true)) => return Some(points),
-            near => near.map(|(points, _)| points),
         };
         if [self.source, self.target].iter().any(is_covered) {
             return near;
@@ -288,20 +328,15 @@ impl<'a> Search<'a> {
                 return near;
             };
             match grid.connection(self)? {
-                Connection::Free => return grid.search(self).or(near),
+                Connection::Free => {
+                    let found = grid.search(self).map(|found| found.points);
+                    return found.or(near);
+                }
                 Connection::Enclosed => break,
                 Connection::Beyond => {}
             }
         }
         near
-    }
-
-    /// Returns the points of the best wire in the surroundings of the ports, and
-    /// whether it is clear of blocks.
-    fn near(&self) -> Option<(Vec<Point>, bool)> {
-        let points = Grid::new(self, Scope::Near)?.search(self)?;
-        let is_free = !self.enters_block(&points);
-        Some((points, is_free))
     }
 
     fn enters_block(&self, points: &[Point]) -> bool {
@@ -551,9 +586,6 @@ impl Grid {
         for segment in &surroundings.segments {
             grid.add_segment(search, segment);
         }
-        if let Some(previous) = search.request.previous {
-            grid.prefer(search, previous);
-        }
         for exit in [search.source, search.target] {
             grid.close_exit(exit)?;
         }
@@ -673,42 +705,6 @@ impl Grid {
         }
     }
 
-    /// Adds a cost to every edge that is not on `path`.
-    fn prefer(&mut self, search: &Search<'_>, path: &Path) {
-        let width = self.xs.len();
-        let (mut right, mut down) = (vec![false; self.right.len()], vec![false; self.down.len()]);
-        for (a, b) in path.segments() {
-            let segment = Rect::from_corners(a, b);
-            let (min, max) = (segment.min(), segment.max());
-            let (xs, ys) = (self.xs.within(min.x, max.x), self.ys.within(min.y, max.y));
-            for y in ys.clone() {
-                for x in xs.start..xs.end.saturating_sub(1) {
-                    right[y * width + x] = true;
-                }
-            }
-            for x in xs {
-                for y in ys.start..ys.end.saturating_sub(1) {
-                    down[y * width + x] = true;
-                }
-            }
-        }
-        let gaps = |lines: &Lines| -> Vec<Cost> {
-            let pairs = lines.0.windows(2);
-            let gaps = pairs.map(|pair| search.cost((pair[1] - pair[0]) * OFF_PREVIOUS));
-            // The last edge is closed.
-            gaps.chain([0]).collect()
-        };
-        let (dx, dy) = (gaps(&self.xs), gaps(&self.ys));
-        for node in 0..right.len() {
-            if !right[node] {
-                add(&mut self.right[node], dx[node % width]);
-            }
-            if !down[node] {
-                add(&mut self.down[node], dy[node / width]);
-            }
-        }
-    }
-
     /// Closes the edge from the end of a stub back to the port. `None` if the grid
     /// lacks the end.
     fn close_exit(&mut self, exit: Exit) -> Option<()> {
@@ -765,12 +761,12 @@ impl Grid {
         })
     }
 
-    /// Returns the complete points of the cheapest wire. `None` if there is none, or
-    /// if the search takes too long.
-    fn search(&self, search: &Search<'_>) -> Option<Vec<Point>> {
+    /// Returns the cheapest wire. `None` if there is none, or if the search takes too
+    /// long.
+    fn search(&self, search: &Search<'_>) -> Option<Found> {
         let found = self.find(search, self.states() * FAST_VISITS)?;
         debug_assert!(found.visits <= self.states() * MAX_VISITS);
-        Some(found.points)
+        Some(found)
     }
 
     const fn states(&self) -> usize {
@@ -817,10 +813,6 @@ impl Grid {
                 }
             }
         }
-
-        let previous = search.previous_corners().iter();
-        let old_bends: Vec<usize> = previous.filter_map(|&p| self.node_at(p)).collect();
-        let is_new = |node| search.request.previous.is_some() && !old_bends.contains(&node);
 
         let mut costs = vec![CLOSED; states];
         // State from which the wire arrives, or `states` plus the index of a
@@ -880,12 +872,11 @@ impl Grid {
             } else {
                 0
             };
-            let new = if is_new(node) { NEW_BEND } else { 0 };
             open(
                 &mut costs,
                 &mut queue,
                 state ^ 1,
-                cost.saturating_add(BEND + early + new),
+                cost.saturating_add(BEND + early),
                 state,
             );
             let (edges, step) = if axis == 0 {
@@ -933,7 +924,65 @@ impl Grid {
             push_simplified(&mut points, self.point(node));
         }
         push_simplified(&mut points, search.target.port.position);
-        Some(Found { points, visits })
+        Some(Found {
+            points,
+            cost: costs[goal_state],
+            visits,
+        })
+    }
+
+    /// Returns the cost that a search gives to `path`; `None` if the path does not
+    /// follow the lines and stubs of the grid.
+    fn cost(&self, search: &Search<'_>, path: &Path) -> Option<Cost> {
+        let mut branches = HashMap::new();
+        for sibling in search.siblings() {
+            self.branches(search, sibling, |state, cost, _| {
+                let lowest = branches.entry(state).or_insert(cost);
+                *lowest = cost.min(*lowest);
+            });
+        }
+        let (start, goal) = (search.source.end, search.target.end);
+        // The search starts and ends at the stubs.
+        let mut points = path.points().to_vec();
+        let last = points.len() - 1;
+        (points[0], points[last]) = (start, goal);
+        // A first corner before the end of the stub would make the wire turn back.
+        let is_beyond = |exit: &Exit, corner: Point| {
+            corner == exit.end || direction(exit.end, corner) == Some(exit.port.side)
+        };
+        let is_valid =
+            is_beyond(&search.source, points[1]) && is_beyond(&search.target, points[last - 1]);
+        if !is_valid {
+            return None;
+        }
+
+        let mut cost: Cost = 0;
+        for (i, (from, to)) in path.segments().enumerate() {
+            // The length between the stubs can be zero, so the direction comes from
+            // the complete path.
+            let (axis, step, edges) = if from.y == to.y {
+                (0, 1, &self.right)
+            } else {
+                (1, self.xs.len(), &self.down)
+            };
+            if i > 0 {
+                let is_early = points[i] == start || points[i] == goal;
+                cost = cost.saturating_add(BEND + if is_early { EARLY_BEND } else { 0 });
+            }
+            let (mut node, end) = (self.node_at(points[i])?, self.node_at(points[i + 1])?);
+            loop {
+                if let Some(&branch) = branches.get(&(2 * node + axis)) {
+                    cost = cost.min(branch);
+                }
+                if node == end {
+                    break;
+                }
+                let next = if end > node { node + step } else { node - step };
+                cost = cost.saturating_add(edges[node.min(next)]);
+                node = next;
+            }
+        }
+        (cost != CLOSED).then_some(cost)
     }
 
     /// Calls `add` with every state in which a new wire can leave `path`, the
@@ -975,6 +1024,7 @@ impl Grid {
 struct Found {
     /// Complete points of the wire.
     points: Vec<Point>,
+    cost: Cost,
     /// Number of queue entries that the search took.
     visits: usize,
 }
@@ -1705,6 +1755,74 @@ mod tests {
             assert!(is_below(&past_block(200.0, Some(&path))));
             assert!(!is_below(&past_block(-200.0, Some(&path))));
         }
+    }
+
+    #[test]
+    fn wire_beside_a_moving_block_keeps_its_shape() {
+        let (source, target) = (
+            anchor(40.0, 10.0, Side::Right),
+            anchor(200.0, 10.0, Side::Left),
+        );
+        let start = past_block(30.0, None);
+        let mut path = Path::through(source, target, start.corners(), DEFAULT_STUB).unwrap();
+        let start = path.clone();
+        let mut route = |top: f32| {
+            let blocks = [
+                rect(0.0, 0.0, 40.0, 20.0),
+                rect(100.0, -40.0, 40.0, 100.0),
+                rect(200.0, 0.0, 40.0, 20.0),
+                rect(100.0, top, 40.0, 40.0),
+            ];
+            let request = RouteRequest {
+                source,
+                target,
+                obstacles: &blocks,
+                wires: &[],
+                pending: &[],
+                previous: Some(&path),
+            };
+            path = request.path(&MazeRouter::default()).unwrap();
+            assert!(!crosses(&path, &blocks), "{top}: {path:?}");
+            path.clone()
+        };
+        let bottom = start
+            .corners()
+            .iter()
+            .fold(0.0, |y: f32, corner| y.max(corner.y));
+        for step in 0..20 {
+            let top = bottom + 40.0 - 2.0 * step as f32;
+            assert_eq!(route(top), start, "{top}");
+        }
+        // The block reaches the wire.
+        assert_ne!(route(bottom - 4.0), start);
+    }
+
+    #[test]
+    fn shapes_rarely_change_during_a_drag() {
+        const DRAGS: usize = 40;
+        let shape = |path: &Path| -> Vec<Option<Side>> {
+            path.segments().map(|(a, b)| direction(a, b)).collect()
+        };
+        let mut rng = Rng::new(31);
+        let router = MazeRouter::default();
+        let mut switches = 0;
+        for _ in 0..DRAGS {
+            let mut diagram = roomy(&mut rng);
+            let block = rng.below(16) as u32;
+            let step = rng.point(3) - Point::new(10.0, 10.0);
+            let step = Vec2::new(step.x * 0.4, step.y * 0.3);
+            let mut routes = Routes::new();
+            routes.update(&Scene::new(&diagram), &router);
+            for _ in 0..75 {
+                let before: Vec<_> = routes.iter().map(|(_, path)| shape(path)).collect();
+                diagram.move_block(block, step);
+                routes.update_during_drag(&Scene::new(&diagram), &router);
+                let after = routes.iter().map(|(_, path)| shape(path));
+                switches += before.iter().zip(after).filter(|(a, b)| **a != *b).count();
+            }
+        }
+        // Switches that a block forces remain.
+        assert!(switches <= 8 * DRAGS, "{switches}");
     }
 
     #[test]
