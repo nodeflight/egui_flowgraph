@@ -193,6 +193,9 @@ pub struct Block<'a, B, P, T> {
     pub ports: Vec<Port<'a, P, T>>,
     /// Rule for drawing the names of the ports.
     pub port_names: PortNames,
+    /// Areas on the canvas of texts that the application draws outside the block, such
+    /// as its name, see [`with_text_areas`](Block::with_text_areas).
+    pub text_areas: Vec<Rect>,
 }
 
 impl<'a, B, P, T> Block<'a, B, P, T> {
@@ -211,12 +214,28 @@ impl<'a, B, P, T> Block<'a, B, P, T> {
             orientation,
             ports: ports.into_iter().collect(),
             port_names: PortNames::default(),
+            text_areas: vec![],
         }
     }
 
     /// Sets the rule for drawing the names of the ports.
     pub fn with_port_names(mut self, port_names: PortNames) -> Self {
         self.port_names = port_names;
+        self
+    }
+
+    /// Sets the areas of texts that the application draws outside the block, in canvas
+    /// coordinates.
+    ///
+    /// [`MazeRouter`](crate::MazeRouter) leads automatic wires around these areas where
+    /// a way of similar cost exists. The library neither draws the texts nor
+    /// finds their areas itself. Without areas, a wire can cross a name beside a block.
+    /// Areas that are not finite are ignored.
+    ///
+    /// The preview of an edit moves the areas with the block, see
+    /// [`Scene::set_rect`](crate::Scene::set_rect).
+    pub fn with_text_areas(mut self, areas: impl IntoIterator<Item = Rect>) -> Self {
+        self.text_areas = areas.into_iter().collect();
         self
     }
 
@@ -248,6 +267,35 @@ impl<'a, B, P, T> Block<'a, B, P, T> {
                 ports.filter(|port| port.direction == direction).count() > 1
             }
         }
+    }
+
+    /// Replaces the rectangle and takes the text areas along.
+    pub(crate) fn set_rect(&mut self, rect: Rect) {
+        let old = std::mem::replace(&mut self.rect, rect);
+        let (old_min, old_max) = (old.min(), old.max());
+        let (min, max) = (rect.min(), rect.max());
+        for area in &mut self.text_areas {
+            let (from, to) = (area.min(), area.max());
+            let offset = Vec2::new(
+                follow([from.x, to.x], [old_min.x, old_max.x], [min.x, max.x]),
+                follow([from.y, to.y], [old_min.y, old_max.y], [min.y, max.y]),
+            );
+            *area = area.translated(offset);
+        }
+    }
+}
+
+/// Returns how far an area moves on one axis when its block changes from `old` to
+/// `new`. An area beyond an edge keeps its distance from this edge, and any other
+/// from the middle.
+fn follow(area: [f32; 2], old: [f32; 2], new: [f32; 2]) -> f32 {
+    let (before, after) = (new[0] - old[0], new[1] - old[1]);
+    if area[1] <= old[0] {
+        before
+    } else if area[0] >= old[1] {
+        after
+    } else {
+        before * 0.5 + after * 0.5
     }
 }
 
@@ -426,6 +474,43 @@ mod tests {
                 "{orientation:?} {side:?}"
             );
         }
+    }
+
+    #[test]
+    fn text_areas_follow_the_block() {
+        let area = |x, y| Rect::from_min_size(Point::new(x, y), Vec2::new(20.0, 10.0));
+        // At (100, 200) with a size of 40 by 80. Below, above, right, left and inside.
+        let areas = [
+            area(110.0, 282.0),
+            area(110.0, 188.0),
+            area(142.0, 235.0),
+            area(78.0, 235.0),
+            area(110.0, 235.0),
+        ];
+        let changed = |rect: Rect| {
+            let mut block =
+                block(Orientation::Right, Vec2::new(40.0, 80.0), vec![]).with_text_areas(areas);
+            block.set_rect(rect);
+            assert_eq!(block.rect, rect);
+            block.text_areas
+        };
+        let moved = Rect::from_min_size(Point::new(107.0, 195.0), Vec2::new(40.0, 80.0));
+        assert_eq!(
+            changed(moved),
+            areas.map(|area| area.translated(Vec2::new(7.0, -5.0)))
+        );
+        // The right edge moves by 20 and the bottom by 40.
+        let resized = Rect::from_min_size(Point::new(100.0, 200.0), Vec2::new(60.0, 120.0));
+        assert_eq!(
+            changed(resized),
+            [
+                area(120.0, 322.0),
+                area(120.0, 188.0),
+                area(162.0, 255.0),
+                area(78.0, 255.0),
+                area(120.0, 255.0),
+            ]
+        );
     }
 
     #[test]

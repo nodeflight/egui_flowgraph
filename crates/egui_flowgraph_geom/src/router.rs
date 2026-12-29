@@ -19,6 +19,12 @@ pub struct RouteRequest<'a> {
     /// Rectangles of all blocks, including the two that the wire connects.
     /// All coordinates are finite.
     pub obstacles: &'a [Rect],
+    /// Areas of texts outside the blocks, from
+    /// [`Block::text_areas`](crate::Block::text_areas). All coordinates are finite.
+    ///
+    /// A wire through a text is allowed, unlike one through a block. It makes the text
+    /// hard to read.
+    pub texts: &'a [Rect],
     /// Wires that have a path already, in no particular order. They include the
     /// wires with bends placed by the user, and never the wire to route. Empty for
     /// a router that does not [depend on them](Router::depends_on_wires).
@@ -124,7 +130,7 @@ pub trait Router {
 /// fixed order, in which below comes before above.
 ///
 /// If every shape crosses a block, the result crosses the fewest. Other wires
-/// are not considered.
+/// and [texts](RouteRequest::texts) are not considered.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SimpleRouter {
     /// Length of the straight piece at each port. Wires keep half of it as
@@ -163,6 +169,7 @@ pub(crate) fn direct(source: Anchor, target: Anchor, stub: f32) -> Vec<Point> {
         source,
         target,
         obstacles: &[],
+        texts: &[],
         wires: &[],
         pending: &[],
         previous: None,
@@ -447,6 +454,7 @@ mod tests {
             source,
             target,
             obstacles,
+            texts: &[],
             wires: &[],
             pending: &[],
             previous: None,
@@ -637,6 +645,7 @@ mod tests {
                 source: anchor(value, 0.0, Side::Right),
                 target: anchor(-value, value, Side::Left),
                 obstacles: &[rect(-value, -value, value, value)],
+                texts: &[],
                 wires: &[],
                 pending: &[],
                 previous: None,
@@ -657,6 +666,7 @@ mod tests {
             source: anchor(0.0, 0.0, Side::Right),
             target: anchor(100.0, 0.0, Side::Top),
             obstacles: &[],
+            texts: &[],
             wires: &[],
             pending: &[],
             previous: None,

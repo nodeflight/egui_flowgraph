@@ -186,11 +186,21 @@ impl<'a, D: Diagram> Scene<'a, D> {
         rects.filter(Rect::is_finite).collect()
     }
 
+    /// Returns the finite areas of texts outside their blocks.
+    pub(crate) fn text_areas(&self) -> Vec<Rect> {
+        let areas = self.blocks.iter().flat_map(|block| &block.text_areas);
+        areas.copied().filter(Rect::is_finite).collect()
+    }
+
     /// Replaces the rectangle of a block in this scene, and returns whether the
     /// block exists.
+    ///
+    /// The [text areas](crate::Block::text_areas) of the block move along: on each axis,
+    /// an area beyond an edge keeps its distance from this edge, and any other area
+    /// from the middle of the block.
     pub fn set_rect(&mut self, id: &D::BlockId, rect: Rect) -> bool {
         let block = self.index.get(id).map(|&i| &mut self.blocks[i]);
-        block.map(|block| block.rect = rect).is_some()
+        block.map(|block| block.set_rect(rect)).is_some()
     }
 
     /// Replaces the route of a wire in this scene, and returns whether the wire

@@ -18,6 +18,9 @@ use crate::{Anchor, Diagram, Path, Point, Rect, Route, RouteRequest, Router, Sce
 ///   that changed and those in the way of moved blocks, and is meant for the frames
 ///   of a drag. The next `update` routes all automatic wires again.
 ///
+/// A changed [text area](crate::Block::text_areas) counts as a changed block for
+/// `update`. `update_during_drag` keeps a resting wire that a moved text covers.
+///
 /// The paths depend on the diagram only, and not on the order in which it lists
 /// the wires. A router that considers other wires gets the ones with bends placed
 /// by the user first, and then each automatic wire after all shorter ones.
@@ -50,6 +53,8 @@ pub struct Routes<W> {
 struct Basis<W> {
     /// Rectangles of the blocks with finite coordinates.
     obstacles: Vec<Rect>,
+    /// Finite areas of texts outside the blocks.
+    texts: Vec<Rect>,
     router: RouterKey,
     freshness: Freshness<W>,
 }
@@ -147,8 +152,8 @@ impl<W: Clone + Eq + Hash> Routes<W> {
 
     /// Updates the paths to `scene` and returns the number of routed wires.
     ///
-    /// Routes all automatic wires if a block changed or if a drag preceded. If a
-    /// wire changed, it routes all of them for a router that
+    /// Routes all automatic wires if a block or a text area changed or if a drag
+    /// preceded. If a wire changed, it routes all of them for a router that
     /// [depends on other wires](Router::depends_on_wires), and only the changed
     /// ones otherwise.
     pub fn update<D>(&mut self, scene: &Scene<'_, D>, router: &dyn Router) -> usize
@@ -216,6 +221,7 @@ impl<W: Clone + Eq + Hash> Routes<W> {
             source,
             target,
             obstacles: &scene.obstacles(),
+            texts: &scene.text_areas(),
             wires: &wires,
             pending: &[],
             previous: None,
@@ -236,6 +242,7 @@ impl<W: Clone + Eq + Hash> Routes<W> {
     {
         let stub = router.stub();
         let obstacles = scene.obstacles();
+        let texts = scene.text_areas();
         let key = RouterKey {
             cache_key: router.cache_key(),
             stub: stub.to_bits(),
@@ -263,7 +270,7 @@ impl<W: Clone + Eq + Hash> Routes<W> {
             router.depends_on_wires() && !(old.is_empty() && wires.iter().all(is_same));
         let plan = match basis {
             None => Plan::RouteAll,
-            Some(basis) => basis.plan(&obstacles, wires_changed, goal, || {
+            Some(basis) => basis.plan(&obstacles, &texts, wires_changed, goal, || {
                 let listed = wires.iter().filter_map(|(.., old)| old.as_ref());
                 listed.chain(old.rest()).cloned().collect()
             }),
@@ -306,12 +313,13 @@ impl<W: Clone + Eq + Hash> Routes<W> {
             });
         }
         automatic.sort_by(Request::order);
-        placed.route(&automatic, &obstacles, router);
+        placed.route(&automatic, &obstacles, &texts, router);
         for (path, wire) in placed.paths.into_iter().zip(placed.wires) {
             self.wires[wire].path = Some(path);
         }
         self.basis = Some(Basis {
             obstacles,
+            texts,
             router: key,
             freshness: plan.freshness(),
         });
@@ -328,11 +336,12 @@ impl<W> Basis<W> {
     fn plan(
         self,
         obstacles: &[Rect],
+        texts: &[Rect],
         wires_changed: bool,
         goal: Goal,
         wires: impl FnOnce() -> Vec<Routed<W>>,
     ) -> Plan<W> {
-        let unchanged = self.obstacles == obstacles && !wires_changed;
+        let unchanged = self.obstacles == obstacles && self.texts == texts && !wires_changed;
         let same_blocks = self.obstacles.len() == obstacles.len();
         match (goal, self.freshness) {
             (_, Freshness::Settled) if unchanged => Plan::Keep,
@@ -548,7 +557,13 @@ impl Placed {
     }
 
     /// Routes automatic wires in the given order.
-    fn route(&mut self, requests: &[Request], obstacles: &[Rect], router: &dyn Router) {
+    fn route(
+        &mut self,
+        requests: &[Request],
+        obstacles: &[Rect],
+        texts: &[Rect],
+        router: &dyn Router,
+    ) {
         let ends = requests.iter().flat_map(|r| [r.source, r.target]);
         let ends: Vec<Anchor> = ends.collect();
         for (i, request) in requests.iter().enumerate() {
@@ -562,6 +577,7 @@ impl Placed {
                 source,
                 target,
                 obstacles,
+                texts,
                 wires,
                 pending,
                 previous: request.previous.as_ref(),
@@ -897,6 +913,76 @@ mod tests {
         diagram.move_block(2, step);
         diagram.wires[0].bends = bends;
         assert_eq!(paths(&routes), fresh(&diagram));
+    }
+
+    #[test]
+    fn changed_text_areas_route_again() {
+        let router = MazeRouter::default();
+        let mut diagram = TestDiagram::default();
+        diagram.block(0.0, 0.0);
+        diagram.block(140.0, 100.0);
+        let named = diagram.block(70.0, 300.0) as usize;
+        diagram.wire(0, 1);
+        let mut routes = Routes::new();
+        let update = |routes: &mut Routes<u32>, diagram: &TestDiagram| {
+            let routed = routes.update(&Scene::new(diagram), &router);
+            assert_eq!(paths(routes), fresh_with(diagram, &router));
+            routed
+        };
+        assert_eq!(update(&mut routes, &diagram), 1);
+        let without = paths(&routes);
+
+        // Areas that are not finite count as none.
+        let infinite = Point::new(f32::INFINITY, f32::NAN);
+        diagram.blocks[named].text_areas = vec![Rect::from_corners(infinite, infinite)];
+        assert_eq!(update(&mut routes, &diagram), 0);
+
+        diagram.blocks[named].text_areas = vec![rect(70.0, 50.0, 40.0, 12.0)];
+        assert_eq!(update(&mut routes, &diagram), 1);
+        assert_eq!(update(&mut routes, &diagram), 0);
+        let around = paths(&routes);
+        assert_ne!(around, without);
+        // A wire that the diagram does not contain yet avoids them as well.
+        let scene = Scene::new(&diagram);
+        let (source, target) = (&scene.wires()[0].source, &scene.wires()[0].target);
+        let ends = [source, target].map(|end| scene.anchor(end).unwrap());
+        let drawn = Routes::new().path_between(&scene, &router, ends[0], ends[1], None::<&u32>);
+        assert_eq!(drawn, around[0]);
+
+        diagram.blocks[named].text_areas.clear();
+        assert_eq!(update(&mut routes, &diagram), 1);
+        assert_eq!(paths(&routes), without);
+    }
+
+    #[test]
+    fn dragged_text_moves_wires_at_the_end_of_the_drag() {
+        let router = MazeRouter::default();
+        let mut diagram = TestDiagram::default();
+        diagram.block(0.0, 0.0);
+        diagram.block(140.0, 100.0);
+        let named = diagram.block(70.0, 300.0);
+        diagram.blocks[named as usize].text_areas = vec![rect(70.0, 212.0, 40.0, 12.0)];
+        diagram.wire(0, 1);
+        let mut routes = Routes::new();
+        routes.update(&Scene::new(&diagram), &router);
+        let before = paths(&routes);
+
+        // The text covers the wire, and the block stays away from it.
+        let mut scene = Scene::new(&diagram);
+        let moved = diagram.blocks[named as usize].rect;
+        assert!(scene.set_rect(&named, moved.translated(Vec2::new(0.0, -162.0))));
+        let text = scene.text_areas()[0];
+        assert_eq!(text, rect(70.0, 50.0, 40.0, 12.0));
+        let crosses = |routes: &Routes<u32>| {
+            let mut segments = routes.path(0).unwrap().segments();
+            segments.any(|(a, b)| enters(a, b, &text))
+        };
+        assert_eq!(routes.update_during_drag(&scene, &router), 0);
+        assert_eq!(paths(&routes), before);
+        assert!(crosses(&routes));
+
+        assert_eq!(routes.update(&scene, &router), 1);
+        assert!(!crosses(&routes));
     }
 
     #[test]

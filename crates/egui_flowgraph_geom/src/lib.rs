@@ -22,6 +22,9 @@
 //!   a way around blocks and beside other wires. [`SimpleRouter`] picks one of a few
 //!   shapes and ignores other wires. An application can add its own. Routing only
 //!   reads blocks and never moves them.
+//! - [`Block::with_text_areas`] states where the application draws texts outside a
+//!   block, such as its name. [`MazeRouter`] leads wires around them where a way of
+//!   similar cost exists.
 //! - A [`Path`] is the resolved geometry of a wire. [`Routes`] caches the paths
 //!   of all wires between frames, and [`Trunks`] finds the sections that wires
 //!   from the same output share.

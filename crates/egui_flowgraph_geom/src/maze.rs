@@ -19,9 +19,10 @@ use crate::{
 /// 1. blocks that the wire passes through,
 /// 2. sections on top of a wire from another output, or closer to it than
 ///    [`spacing`](MazeRouter::spacing),
-/// 3. sections closer to a block than half a [`stub`](MazeRouter::stub),
-/// 4. crossings and bends,
-/// 5. length.
+/// 3. sections through a [text](RouteRequest::texts) outside the blocks,
+/// 4. sections closer to a block than half a [`stub`](MazeRouter::stub),
+/// 5. crossings and bends,
+/// 6. length.
 ///
 /// The wire passes through a block only if no free way exists. The other terms are
 /// weighed against each other: a wire takes a long detour rather than lying on top
@@ -159,10 +160,15 @@ const EARLY_BEND: Cost = STUB * 3 / 4;
 
 const CROSSING: Cost = STUB * 4;
 
+/// Distance from texts, as a fraction of a stub.
+const TEXT_DISTANCE: f32 = 1.0 / 8.0;
+
 /// Additional costs relative to the length.
 const IN_BLOCK: f32 = 1000.0;
 const ON_WIRE: f32 = 60.0;
 const NEAR_WIRE: f32 = 10.0;
+/// Within a text outside the blocks.
+const IN_TEXT: f32 = 10.0;
 /// Closer to a block than half a stub.
 const NEAR_BLOCK: f32 = 6.0;
 /// Closer to a block than a stub.
@@ -583,6 +589,9 @@ impl Grid {
         for rect in &surroundings.blocks {
             grid.add_block(search, scope, rect);
         }
+        for rect in &surroundings.texts {
+            grid.add_text(search, rect);
+        }
         for segment in &surroundings.segments {
             grid.add_segment(search, segment);
         }
@@ -644,6 +653,25 @@ impl Grid {
         let swap = |point: Point| Point::new(point.y, point.x);
         zones.add(&self.ys, &self.xs, swap, |y, x, cost| {
             add(&mut self.down[y * width + x], cost);
+        });
+    }
+
+    /// Adds the cost of passing through a text.
+    fn add_text(&mut self, search: &Search<'_>, rect: &Rect) {
+        let width = self.xs.len();
+        let (min, max) = (rect.min(), rect.max());
+        let cost = |overlap: f32| search.cost(overlap * IN_TEXT).max(1);
+        let rows = self.ys.between(min.y, max.y);
+        self.xs.for_gaps(min.x, max.x, |x, overlap| {
+            for y in rows.clone() {
+                add(&mut self.right[y * width + x], cost(overlap));
+            }
+        });
+        let columns = self.xs.between(min.x, max.x);
+        self.ys.for_gaps(min.y, max.y, |y, overlap| {
+            for x in columns.clone() {
+                add(&mut self.down[y * width + x], cost(overlap));
+            }
         });
     }
 
@@ -1279,13 +1307,17 @@ struct Segment {
 struct Surroundings {
     region: Rect,
     blocks: Vec<Rect>,
+    texts: Vec<Rect>,
     segments: Vec<Segment>,
 }
 
 impl Surroundings {
     fn new(search: &Search<'_>, scope: Scope) -> Self {
         let region = search.region(scope);
-        let blocks = search.request.obstacles.iter();
+        let within = |rects: &[Rect]| -> Vec<Rect> {
+            let rects = rects.iter().filter(|rect| rect.overlaps(&region));
+            rects.copied().collect()
+        };
         // Also a wire beside the region keeps its distance.
         let reach = region.expanded(search.spacing);
         let mut segments = Vec::with_capacity(128);
@@ -1311,10 +1343,8 @@ impl Surroundings {
         segments.extend(exits.filter(|exit| exit.rect.overlaps(&reach)));
         Self {
             region,
-            blocks: blocks
-                .filter(|rect| rect.overlaps(&region))
-                .copied()
-                .collect(),
+            blocks: within(search.request.obstacles),
+            texts: within(search.request.texts),
             segments,
         }
     }
@@ -1354,6 +1384,13 @@ impl Surroundings {
                 xs.add(max.x + distance, Rank::Block);
                 ys.add(min.y - distance, Rank::Block);
                 ys.add(max.y + distance, Rank::Block);
+            }
+        }
+        for rect in &self.texts {
+            let around = rect.expanded(search.stub * TEXT_DISTANCE);
+            for corner in [around.min(), around.max()] {
+                xs.add(corner.x, Rank::Block);
+                ys.add(corner.y, Rank::Block);
             }
         }
         if scope != Scope::Near {
@@ -1432,6 +1469,7 @@ mod tests {
             source,
             target,
             obstacles,
+            texts: &[],
             wires,
             pending: &[],
             previous: None,
@@ -1703,6 +1741,48 @@ mod tests {
         }
     }
 
+    /// Routes past a text that covers the middle between the ports.
+    fn past_text(obstacles: &[Rect], text: Rect) -> Path {
+        let request = RouteRequest {
+            source: anchor(40.0, 10.0, Side::Right),
+            target: anchor(140.0, 110.0, Side::Left),
+            obstacles,
+            texts: &[text],
+            wires: &[],
+            pending: &[],
+            previous: None,
+        };
+        let path = request.path(&MazeRouter::default()).unwrap();
+        assert_path(&path, request.source, request.target);
+        path
+    }
+
+    #[test]
+    fn wires_pass_around_texts() {
+        let blocks = [rect(0.0, 0.0, 40.0, 20.0), rect(140.0, 100.0, 40.0, 20.0)];
+        let text = rect(70.0, 50.0, 40.0, 12.0);
+        let far = past_text(&blocks, rect(500.0, 500.0, 40.0, 12.0));
+        assert_eq!(far.corners(), points(&[(90.0, 10.0), (90.0, 110.0)]));
+        let path = past_text(&blocks, text);
+        assert!(!crosses(&path, &[text]), "{path:?}");
+        assert_eq!(path.corners().len(), 2);
+    }
+
+    #[test]
+    fn wires_cross_a_text_rather_than_a_block() {
+        // The text fills the only gap in a long wall.
+        let text = rect(70.0, 40.0, 40.0, 20.0);
+        let blocks = [
+            rect(0.0, 0.0, 40.0, 20.0),
+            rect(140.0, 100.0, 40.0, 20.0),
+            rect(-2000.0, 40.0, 2070.0, 20.0),
+            rect(110.0, 40.0, 2000.0, 20.0),
+        ];
+        let path = past_text(&blocks, text);
+        assert!(crosses(&path, &[text]));
+        assert!(!crosses(&path, &blocks), "{path:?}");
+    }
+
     #[test]
     fn random_diagrams_give_valid_paths() {
         let mut rng = Rng::new(24);
@@ -1728,6 +1808,7 @@ mod tests {
             source: anchor(40.0, 10.0, Side::Right),
             target: anchor(200.0, y, Side::Left),
             obstacles: &blocks,
+            texts: &[],
             wires: &[],
             pending: &[],
             previous,
@@ -1777,6 +1858,7 @@ mod tests {
                 source,
                 target,
                 obstacles: &blocks,
+                texts: &[],
                 wires: &[],
                 pending: &[],
                 previous: Some(&path),
@@ -1838,6 +1920,7 @@ mod tests {
                 source: anchor(0.0, 0.0, Side::Right),
                 target: anchor(x, 80.0, Side::Left),
                 obstacles: &[],
+                texts: &[],
                 wires: &[],
                 pending: &[],
                 previous: Some(&path),
@@ -1856,6 +1939,7 @@ mod tests {
                     source: anchor(value, 0.0, Side::Right),
                     target: anchor(-value, value, Side::Left),
                     obstacles: &[rect(-value, -value, value, value)],
+                    texts: &[],
                     wires: &[],
                     pending: &[],
                     previous: None,
@@ -1940,6 +2024,7 @@ mod tests {
             source,
             target,
             obstacles: &[],
+            texts: &[],
             wires,
             pending: &[],
             previous: None,
@@ -1984,6 +2069,7 @@ mod tests {
             source: anchor(0.0, 0.0, Side::Right),
             target: anchor(220.0, 33.0, Side::Left),
             obstacles: &blocks,
+            texts: &[],
             wires: &[],
             pending: &[],
             previous: None,
@@ -2074,6 +2160,7 @@ mod tests {
                 source,
                 target: ports[3],
                 obstacles: &obstacles,
+                texts: &obstacles[..obstacles.len() / 2],
                 wires: &wires,
                 pending: &ports[4..],
                 previous: previous.as_ref().filter(|_| round % 2 == 0),

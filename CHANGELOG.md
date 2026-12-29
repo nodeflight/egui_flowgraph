@@ -80,6 +80,10 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
   trunk. During a drag, a wire keeps its shape while that is clear of blocks and not
   much more expensive than the best one. It accepts all finite coordinates and any
   number of bends.
+- `Block::with_text_areas`, the areas of texts that the application draws outside a
+  block, such as its name. `MazeRouter` leads wires around them where a way of similar
+  cost exists, and the preview of an edit moves them with the block. A router gets them
+  as `RouteRequest::texts`. Without areas, wires can cross such texts.
 - `SimpleRouter`, which picks the best of a few shapes and ignores other wires.
 - `RouteRequest::wires`, `pending` and `previous`, which give a router the other
   wires and, during a drag, the last path. `Router::depends_on_wires` tells whether

@@ -94,6 +94,7 @@ pub(crate) struct TestBlock {
     pub(crate) name: String,
     pub(crate) rect: Rect,
     pub(crate) orientation: Orientation,
+    pub(crate) text_areas: Vec<Rect>,
 }
 
 pub(crate) struct TestWire {
@@ -114,6 +115,7 @@ impl TestDiagram {
             name: format!("Block {id}"),
             rect: rect(x, y, 40.0, 20.0),
             orientation: Orientation::Right,
+            text_areas: vec![],
         });
         id
     }
@@ -175,6 +177,7 @@ impl Diagram for TestDiagram {
                 Port::output("out", "out", 0.5, ()),
             ];
             Block::new(b.id, &b.name, b.rect, b.orientation, ports)
+                .with_text_areas(b.text_areas.iter().copied())
         })
     }
 
