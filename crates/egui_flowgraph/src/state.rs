@@ -6,6 +6,7 @@ use std::hash::Hash;
 use crate::Viewport;
 use crate::fade::Fade;
 use crate::geom::{Corner, Diagram, Enclosed, Endpoint, Hit, Point, Routes, Scene};
+use crate::keyboard::Steps;
 use crate::labels::LabelCache;
 
 /// View and selection of one flowgraph.
@@ -55,6 +56,7 @@ pub(crate) struct Session<B, P, W> {
     pub(crate) labels: LabelCache,
     pub(crate) drag: Option<Drag<B, P, W>>,
     pub(crate) fade: Fade<B, W>,
+    pub(crate) tab_from: TabFrom,
 }
 
 impl<B, P, W> Default for Session<B, P, W> {
@@ -64,12 +66,26 @@ impl<B, P, W> Default for Session<B, P, W> {
             labels: LabelCache::default(),
             drag: None,
             fade: Fade::Idle,
+            tab_from: TabFrom::default(),
         }
     }
 }
 
-/// Pointer drag in progress. Each variant holds what the drag needs besides
-/// the current pointer position.
+/// Place from which the Tab key goes through the blocks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum TabFrom {
+    /// Before the first block: the focus arrived with Tab.
+    Start,
+    /// At the selected blocks. Without one, Tab goes to the first block and
+    /// Shift+Tab to the last.
+    #[default]
+    Selection,
+    /// After the last block: the focus arrived with Shift+Tab.
+    End,
+}
+
+/// Drag in progress. Each variant holds what the drag needs besides the current
+/// pointer position.
 #[derive(Debug, Clone)]
 pub(crate) enum Drag<B, P, W> {
     /// Moves the canvas.
@@ -91,6 +107,18 @@ pub(crate) enum Drag<B, P, W> {
         /// Selection from before the drag, restored when it is cancelled.
         before: Selection<B, W>,
     },
+    /// Moves the selected blocks while arrow keys are down.
+    Keys {
+        /// Movement so far, in steps of the grid.
+        steps: Steps,
+    },
+}
+
+impl<B, P, W> Drag<B, P, W> {
+    /// Returns whether the drag shows a preview of a changed diagram.
+    pub(crate) const fn is_edit(&self) -> bool {
+        matches!(self, Self::Edit { .. } | Self::Keys { .. })
+    }
 }
 
 /// Drag that changes the diagram.
@@ -308,6 +336,7 @@ mod tests {
                     grabbed: Point::default(),
                 }),
                 fade: Fade::Idle,
+                tab_from: TabFrom::Start,
             },
         };
         let text = serde_json::to_string(&state).unwrap();

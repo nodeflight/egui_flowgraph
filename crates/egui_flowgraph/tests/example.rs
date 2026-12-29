@@ -396,3 +396,31 @@ fn arranged_blocks_drop_obsolete_bends_in_one_undo_step() {
     h.run();
     assert_eq!(h.state().model, original);
 }
+
+#[test]
+fn context_menu_works_with_keys() {
+    let mut h = harness(Theme::Light);
+    h.state_mut().focusable = true;
+    h.get_by_label("Gain").click();
+    h.run();
+    h.key_press_modifiers(Modifiers::SHIFT, Key::F10);
+    h.run();
+    assert!(h.query_by_label("Parameters").is_some());
+    let model = h.state().model.clone();
+    // The arrow goes to the menu and not to the block.
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert_eq!(h.state().model, model);
+    assert!(h.get_by_label("Parameters").is_focused());
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Parameters").is_none());
+    // The diagram has the focus again.
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert_ne!(h.state().model, model);
+    assert_eq!(h.state().opened, None);
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(h.state().opened.is_some());
+}

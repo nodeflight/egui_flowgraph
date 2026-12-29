@@ -1,13 +1,16 @@
 //! Pointer and keyboard input: pan, zoom, click, drag and keys.
 
-use egui::{CursorIcon, Key, PointerButton, Pos2, Response, Ui, Vec2};
+use egui::{CursorIcon, EventFilter, FocusDirection, Key, PointerButton, Pos2, Response, Ui, Vec2};
 
-use crate::edit::{Edit, EditContext, corner_cursor, segment_cursor};
+use crate::edit::{Edit, EditContext, corner_cursor, segment_cursor, selected_bounds};
 use crate::geom::{
     BlockOf, Diagram, Direction, EndpointOf, Hit, HitOf, Point, Rect, Route, Router, Routes, Scene,
     Snapping, enclosed, hit_test,
 };
-use crate::state::{Drag, Gesture, Item, MarqueeMode, Selection, WireEnd};
+use crate::keyboard::{
+    Focus, Press, Steps, in_order, is_arrow_down, take_arrows, take_escape, take_menu_key,
+};
+use crate::state::{Drag, Gesture, Item, MarqueeMode, Selection, TabFrom, WireEnd};
 use crate::{Action, Event, EventOf, FlowgraphState, Transform, View};
 
 /// Pointer distance at which ports, corners and wires are hit, in screen
@@ -40,6 +43,12 @@ const PAN_SPEED: f32 = 25.0;
 /// Largest distance that counts for the speed.
 const MAX_PAN_DEPTH: f32 = 2.0 * PAN_BORDER;
 
+/// Step of an arrow key in a widget without a grid, in canvas units.
+const FREE_STEP: f32 = 20.0;
+
+/// Movement of the canvas per press of an arrow key, in screen points.
+const PAN_STEP: f32 = 40.0;
+
 /// Applies the input of one frame to `state` and `view`.
 pub(crate) struct Interaction<'a, D: Diagram> {
     pub(crate) ui: &'a Ui,
@@ -49,6 +58,8 @@ pub(crate) struct Interaction<'a, D: Diagram> {
     pub(crate) grid: Option<f32>,
     /// Keys act on the selection.
     pub(crate) keys: bool,
+    /// The widget takes the keyboard focus.
+    pub(crate) focusable: bool,
     /// The pointer is on the panel with the view controls.
     pub(crate) on_panel: bool,
     pub(crate) state: &'a mut FlowgraphState<D::BlockId, D::PortId, D::WireId>,
@@ -60,6 +71,8 @@ pub(crate) struct Outcome<D: Diagram> {
     pub(crate) events: Vec<EventOf<D>>,
     /// Edit to show in this frame, including the one in which it ends.
     pub(crate) edit: Option<Edit<D>>,
+    /// Part of the canvas to bring into view.
+    pub(crate) reveal: Option<Rect>,
 }
 
 /// Modifiers and keys that change the meaning of the pointer.
@@ -74,29 +87,27 @@ struct Keys {
 }
 
 impl Keys {
-    fn new(ui: &Ui) -> Self {
-        // A focused widget, such as a text field, uses the space bar itself.
-        let focused = has_focus(ui);
+    fn new(ui: &Ui, focus: Focus) -> Self {
         ui.input(|i| Self {
             extend: i.modifiers.shift || i.modifiers.command,
-            space: !focused && i.key_down(Key::Space),
+            // Another widget, such as a text field, uses the space bar itself.
+            space: focus != Focus::Elsewhere && i.key_down(Key::Space),
             free: i.modifiers.alt,
             escape: i.key_pressed(Key::Escape),
         })
     }
 }
 
-fn has_focus(ui: &Ui) -> bool {
-    ui.memory(|memory| memory.focused().is_some())
-}
-
 impl<D: Diagram> Interaction<'_, D> {
     /// Handles the input of the frame.
     pub(crate) fn run(mut self) -> Outcome<D> {
-        let keys = Keys::new(self.ui);
+        self.take_focus();
+        let focus = Focus::of(self.ui, self.response.id, self.focusable);
+        let keys = Keys::new(self.ui, focus);
         let mut outcome = Outcome {
             events: vec![],
             edit: None,
+            reveal: None,
         };
         if self.response.hovered() {
             self.scroll_and_zoom();
@@ -106,13 +117,156 @@ impl<D: Diagram> Interaction<'_, D> {
             self.cancel_drag();
             self.state.session.drag = self.start_drag(&keys);
         }
-        if self.state.session.drag.is_some() {
-            self.drag(&keys, &mut outcome);
+        // Taken in every state, because egui would move the focus.
+        let arrows = if focus == Focus::Widget {
+            take_arrows(self.ui)
         } else {
-            outcome.events.extend(self.click(&keys));
-            outcome.events.extend(self.key_actions());
+            vec![]
+        };
+        match self.state.session.drag {
+            Some(Drag::Keys { steps }) => self.move_by_keys(steps, &arrows, focus, &mut outcome),
+            Some(_) => self.drag(&keys, &mut outcome),
+            None => {
+                outcome.events.extend(self.click(&keys));
+                outcome.events.extend(self.key_actions(focus));
+                if focus == Focus::Widget {
+                    if take_menu_key(self.ui) {
+                        self.context_menu_of_selection(&mut outcome);
+                    }
+                    self.press_arrows(&arrows, &mut outcome);
+                }
+            }
+        }
+        if self.focusable {
+            // Escape ends a drag first. Without one, egui takes the focus away.
+            let filter = EventFilter {
+                escape: self.state.session.drag.is_some(),
+                ..Default::default()
+            };
+            let id = self.response.id;
+            self.ui
+                .memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
         }
         outcome
+    }
+
+    /// Takes the keyboard focus at a press on the canvas, and follows how the
+    /// widget got it.
+    fn take_focus(&mut self) {
+        if !self.focusable {
+            return;
+        }
+        let pressed =
+            self.response.is_pointer_button_down_on() && self.ui.input(|i| i.pointer.any_pressed());
+        if pressed {
+            self.response.request_focus();
+        }
+        let tab_from = &mut self.state.session.tab_from;
+        if pressed || !self.response.has_focus() {
+            *tab_from = TabFrom::Selection;
+        } else if self.response.gained_focus() {
+            *tab_from = match self.response.focused_via() {
+                Some(FocusDirection::Next) => TabFrom::Start,
+                Some(FocusDirection::Previous) => TabFrom::End,
+                _ => TabFrom::Selection,
+            };
+        }
+    }
+
+    /// Moves the selected blocks, or the view without one.
+    fn press_arrows(&mut self, arrows: &[Press<Steps>], outcome: &mut Outcome<D>) {
+        if self.state.selection.blocks().len() == 0 {
+            for Press { action: [x, y], .. } in arrows {
+                let offset = Vec2::new(*x as f32, *y as f32) * -PAN_STEP;
+                *self.view = self.view.panned(offset);
+            }
+            return;
+        }
+        // A key that is still held after Escape starts no other movement.
+        if let Some(first) = arrows.iter().position(|arrow| !arrow.repeat) {
+            self.state.session.tab_from = TabFrom::Selection;
+            self.move_by_keys([0, 0], &arrows[first..], Focus::Widget, outcome);
+        }
+    }
+
+    /// Continues the movement by arrow keys, and ends it when all are up.
+    fn move_by_keys(
+        &mut self,
+        steps: Steps,
+        arrows: &[Press<Steps>],
+        focus: Focus,
+        outcome: &mut Outcome<D>,
+    ) {
+        self.state.session.drag = None;
+        let selection = &self.state.selection;
+        let Some(start) = selected_bounds(self.scene, selection) else {
+            return;
+        };
+        if focus != Focus::Widget {
+            return;
+        }
+        if take_escape(self.ui) {
+            outcome.reveal = Some(start);
+            return;
+        }
+        let steps = arrows.iter().fold(steps, |[x, y], arrow| {
+            let [dx, dy] = arrow.action;
+            [x.saturating_add(dx), y.saturating_add(dy)]
+        });
+        let grid = self.grid.filter(|grid| grid.is_finite() && *grid > 0.0);
+        let offset =
+            crate::geom::Vec2::new(steps[0] as f32, steps[1] as f32) * grid.unwrap_or(FREE_STEP);
+        if !arrows.is_empty() {
+            outcome.reveal = Some(start.translated(offset));
+        }
+        let edit = Edit::of_keys(self.scene, self.router, selection, offset);
+        if is_arrow_down(self.ui) {
+            self.state.session.drag = Some(Drag::Keys { steps });
+        } else {
+            outcome.events.extend(edit.event.clone());
+            // The application changes the diagram after this frame.
+            self.ui.ctx().request_repaint();
+        }
+        outcome.edit = Some(edit);
+    }
+
+    /// Asks for the context menu of the selected item, or of the canvas without
+    /// one.
+    fn context_menu_of_selection(&self, outcome: &mut Outcome<D>) {
+        let selection = &self.state.selection;
+        let mut blocks = in_order(self.scene).into_iter();
+        let block = blocks
+            .find(|block| selection.contains_block(&block.id))
+            .map(|block| (Hit::Block(block.id.clone()), block.rect));
+        let (target, position) = match block.or_else(|| self.selected_wire()) {
+            Some((hit, rect)) => {
+                outcome.reveal = Some(rect);
+                (Some(hit), rect.center())
+            }
+            None => (None, self.view.center()),
+        };
+        outcome.events.push(Event::ContextMenu { target, position });
+    }
+
+    /// Returns the longest segment of the first selected wire that is visible, and
+    /// a rectangle at its middle.
+    fn selected_wire(&self) -> Option<(HitOf<D>, Rect)> {
+        let wires = self.scene.wires().iter().enumerate();
+        let mut selected = wires.filter(|(_, wire)| self.state.selection.contains_wire(&wire.id));
+        selected.find_map(|(i, wire)| {
+            let path = self.state.session.routes.path(i)?;
+            let length = |from: Point, to: Point| (to.x - from.x).abs() + (to.y - from.y).abs();
+            let (segment, (from, to)) = path
+                .segments()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| length(a.0, a.1).total_cmp(&length(b.0, b.1)))?;
+            let middle = Rect::from_corners(from, to).center();
+            let hit = Hit::Wire {
+                wire: wire.id.clone(),
+                segment,
+            };
+            Some((hit, Rect::from_corners(middle, middle)))
+        })
     }
 
     fn transform(&self) -> Transform {
@@ -205,6 +359,8 @@ impl<D: Diagram> Interaction<'_, D> {
                     self.ui.ctx().request_repaint();
                 }
             }
+            // `move_by_keys` handles it.
+            Drag::Keys { .. } => {}
         }
         if !released {
             self.state.session.drag = Some(drag);
@@ -326,7 +482,7 @@ impl<D: Diagram> Interaction<'_, D> {
     /// Ends the drag, if any, and restores the selection.
     fn cancel_drag(&mut self) {
         match self.state.session.drag.take() {
-            None | Some(Drag::Pan { .. }) => {}
+            None | Some(Drag::Pan { .. } | Drag::Keys { .. }) => {}
             Some(Drag::Marquee { before, .. } | Drag::Edit { before, .. }) => {
                 self.state.selection = before;
                 self.state.selection.retain_existing(self.scene);
@@ -391,11 +547,15 @@ impl<D: Diagram> Interaction<'_, D> {
     }
 
     /// Returns the events of the keys for the selection.
-    fn key_actions(&self) -> Vec<EventOf<D>> {
+    fn key_actions(&self, focus: Focus) -> Vec<EventOf<D>> {
         // The panel is part of the widget: after a click on one of its buttons, the
         // keys work without moving the pointer away.
-        let is_inside = self.response.hovered() || self.on_panel;
-        if !self.keys || !is_inside || has_focus(self.ui) {
+        let is_active = match focus {
+            Focus::Widget => true,
+            Focus::Elsewhere => false,
+            Focus::Nowhere => self.response.hovered() || self.on_panel,
+        };
+        if !self.keys || !is_active {
             return vec![];
         }
         let commands: Vec<Command> = self.ui.input_mut(|i| {
@@ -419,11 +579,11 @@ impl<D: Diagram> Interaction<'_, D> {
     }
 
     /// Returns the position of the pointer on the canvas, or the middle of the
-    /// view if the pointer is on the panel.
+    /// view if the pointer is on the panel or outside the widget.
     fn paste_position(&self) -> Point {
         let pointer = self.ui.input(|i| i.pointer.hover_pos());
         pointer
-            .filter(|_| !self.on_panel)
+            .filter(|_| self.response.hovered() && !self.on_panel)
             .map_or(self.view.center(), |pointer| {
                 self.transform().to_canvas(pointer)
             })
@@ -576,19 +736,20 @@ pub(crate) fn cursor<D: Diagram>(
     response: &Response,
     scene: &Scene<'_, D>,
     state: &FlowgraphState<D::BlockId, D::PortId, D::WireId>,
+    focus: Focus,
     edit: Option<&Edit<D>>,
     hovered: Option<&HitOf<D>>,
 ) -> Option<CursorIcon> {
     if let Some(edit) = edit {
-        return Some(edit.cursor);
+        return edit.cursor;
     }
     match &state.session.drag {
         Some(Drag::Pan { .. }) => return Some(CursorIcon::Grabbing),
         Some(Drag::Marquee { .. }) => return Some(CursorIcon::Crosshair),
-        Some(Drag::Edit { .. }) => return None,
+        Some(Drag::Edit { .. } | Drag::Keys { .. }) => return None,
         None => {}
     }
-    if response.hovered() && Keys::new(ui).space {
+    if response.hovered() && Keys::new(ui, focus).space {
         return Some(CursorIcon::Grab);
     }
     match hovered? {

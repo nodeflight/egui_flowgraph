@@ -8,6 +8,10 @@ use crate::geom::{Point, Rect, Vec2};
 /// screen points.
 const FIT_MARGIN: f32 = 32.0;
 
+/// Distance between the edge of the widget and a block that a key brought into
+/// view, in screen points.
+const REVEAL_MARGIN: f32 = 24.0;
+
 /// Part of the canvas that a flowgraph shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -112,22 +116,47 @@ impl View {
             return whole;
         }
         // `max_by` returns the last of equal elements.
-        [
-            widget.with_max_x(panel.min.x),
-            widget.with_min_x(panel.max.x),
-            widget.with_max_y(panel.min.y),
-            widget.with_min_y(panel.max.y),
-        ]
-        .into_iter()
-        .filter_map(|area| {
-            let view = Self::fit(content, area.size());
-            // `fit` exceeds an area that is smaller than the margins or that needs
-            // less than the smallest zoom.
-            let room = area.size() - shown_size(&view);
-            (room.min_elem() > -0.01).then(|| view.panned(area.center() - widget.center()))
-        })
-        .max_by(|a, b| a.zoom.total_cmp(&b.zoom))
-        .unwrap_or(whole)
+        around(widget, panel)
+            .into_iter()
+            .filter_map(|area| {
+                let view = Self::fit(content, area.size());
+                // `fit` exceeds an area that is smaller than the margins or that needs
+                // less than the smallest zoom.
+                let room = area.size() - shown_size(&view);
+                (room.min_elem() > -0.01).then(|| view.panned(area.center() - widget.center()))
+            })
+            .max_by(|a, b| a.zoom.total_cmp(&b.zoom))
+            .unwrap_or(whole)
+    }
+
+    /// Returns the view after the shortest movement that shows `content` in
+    /// `widget`, and clear of `panel` if there is room beside it.
+    ///
+    /// Content that is larger than the widget stays in place if it fills it.
+    pub(crate) fn revealing(
+        &self,
+        content: Rect,
+        widget: egui::Rect,
+        panel: Option<egui::Rect>,
+    ) -> Self {
+        let shown = self.transform(widget).rect_to_screen(content);
+        if !shown.is_finite() {
+            return *self;
+        }
+        let inside = |area: egui::Rect| {
+            area.shrink2((area.size() / 4.0).min(vec2(1.0, 1.0) * REVEAL_MARGIN))
+        };
+        let offset = offset_into(shown, inside(widget));
+        let Some(panel) = panel.filter(|panel| shown.translate(offset).intersects(*panel)) else {
+            return self.panned(offset);
+        };
+        let beside = around(widget, panel)
+            .into_iter()
+            .map(inside)
+            .filter(|area| area.width() >= shown.width() && area.height() >= shown.height())
+            .map(|area| offset_into(shown, area))
+            .min_by(|a, b| a.length().total_cmp(&b.length()));
+        self.panned(beside.unwrap_or(offset))
     }
 
     /// Returns the canvas point in the middle of the widget.
@@ -162,6 +191,24 @@ impl View {
             scale: self.zoom,
         }
     }
+}
+
+/// Returns the areas of `widget` to the left, to the right, above and below
+/// `panel`.
+fn around(widget: egui::Rect, panel: egui::Rect) -> [egui::Rect; 4] {
+    [
+        widget.with_max_x(panel.min.x),
+        widget.with_min_x(panel.max.x),
+        widget.with_max_y(panel.min.y),
+        widget.with_min_y(panel.max.y),
+    ]
+}
+
+/// Returns the shortest movement that brings `rect` into `area`. On an axis where
+/// it is larger than `area`, it covers `area` afterwards.
+fn offset_into(rect: egui::Rect, area: egui::Rect) -> egui::Vec2 {
+    let (before, behind) = (area.min - rect.min, area.max - rect.max);
+    egui::Vec2::ZERO.clamp(before.min(behind), before.max(behind))
 }
 
 /// Conversion between the canvas and the screen during one frame.
@@ -350,6 +397,64 @@ mod tests {
         let content = content(400.0, 300.0);
         let view = View::fit_clear_of(content, small, panel);
         assert_eq!(view, View::fit(content, small.size()));
+    }
+
+    /// Returns the canvas rectangle that `view` shows at the screen position.
+    fn at(view: &View, x: f32, y: f32, width: f32, height: f32) -> Rect {
+        let rect = egui::Rect::from_min_size(pos2(x, y), vec2(width, height));
+        view.transform(widget()).rect_to_canvas(rect)
+    }
+
+    #[test]
+    fn reveal_moves_as_little_as_possible() {
+        // The widget covers 100 to 500 and 50 to 350.
+        let view = View::new(Point::new(30.0, -20.0), 2.0);
+        for (x, y, moved) in [
+            (200.0, 100.0, vec2(0.0, 0.0)),
+            (124.0, 74.0, vec2(0.0, 0.0)),
+            (100.0, 100.0, vec2(24.0, 0.0)),
+            (480.0, 400.0, vec2(-64.0, -114.0)),
+            (-1000.0, 330.0, vec2(1124.0, -44.0)),
+        ] {
+            let content = at(&view, x, y, 60.0, 40.0);
+            let revealed = view.revealing(content, widget(), None);
+            assert_eq!(revealed.zoom(), view.zoom());
+            assert_near(revealed.center(), view.panned(moved).center());
+        }
+    }
+
+    #[test]
+    fn reveal_of_large_content_does_not_jump() {
+        let view = View::default();
+        // Fills the width of the widget already.
+        let content = at(&view, 50.0, 100.0, 600.0, 40.0);
+        let same = view.revealing(content, widget(), None);
+        assert_near(same.center(), view.center());
+        // Comes in from the right until it fills the width.
+        let content = at(&view, 300.0, 100.0, 600.0, 40.0);
+        let moved = view.revealing(content, widget(), None);
+        let expected = view.panned(vec2(-176.0, 0.0));
+        assert_near(moved.center(), expected.center());
+        let again = moved.revealing(content, widget(), None);
+        assert_near(again.center(), moved.center());
+    }
+
+    #[test]
+    fn reveal_clears_the_panel() {
+        let view = View::default();
+        for panel in panels() {
+            let center = panel.center();
+            let content = at(&view, center.x - 30.0, center.y - 20.0, 60.0, 40.0);
+            let revealed = view.revealing(content, widget(), Some(panel));
+            let shown = revealed.transform(widget()).rect_to_screen(content);
+            assert!(!shown.intersects(panel), "{shown:?} {panel:?}");
+            assert!(widget().contains_rect(shown));
+
+            // No room beside the panel.
+            let content = at(&view, 150.0, 80.0, 300.0, 240.0);
+            let revealed = view.revealing(content, widget(), Some(panel));
+            assert_near(revealed.center(), view.center());
+        }
     }
 
     #[cfg(feature = "serde")]

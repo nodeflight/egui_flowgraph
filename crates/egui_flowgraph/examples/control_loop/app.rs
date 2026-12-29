@@ -21,11 +21,15 @@ const GRID: f32 = 20.0;
 pub struct App {
     pub model: ControlLoop,
     pub state: FlowgraphState<BlockId, PortId, WireId>,
+    /// The diagram takes the keyboard focus.
+    pub focusable: bool,
     history: History,
     /// Block whose parameters are shown.
     pub opened: Option<BlockId>,
     /// Item for which the context menu was opened.
     menu_target: Option<Hit<BlockId, PortId, WireId>>,
+    /// Place of the context menu on the canvas.
+    menu_position: Point,
 }
 
 impl Default for App {
@@ -33,9 +37,11 @@ impl Default for App {
         Self {
             model: ControlLoop::example(),
             state: FlowgraphState::default(),
+            focusable: false,
             history: History::default(),
             opened: None,
             menu_target: None,
+            menu_position: Point::default(),
         }
     }
 }
@@ -61,11 +67,33 @@ impl App {
         let symbols = Symbols { model: &self.model };
         let output = Flowgraph::new(&self.model, &mut self.state)
             .appearance(&symbols)
+            .focusable(self.focusable)
             .show(ui);
+        // egui opens a context menu at a right-click only. The event also comes by key.
+        let mut menu = egui::Popup::context_menu(&output.response);
+        let was_open = menu.is_open();
         for event in output.events {
+            if let Event::ContextMenu { position, .. } = &event {
+                self.menu_position = *position;
+                menu = menu.open_memory(Some(egui::SetOpenCommand::Bool(true)));
+            }
             self.apply(ui.ctx(), event);
         }
-        output.response.context_menu(|ui| self.context_menu(ui));
+        let id = menu.get_id();
+        let position = output.transform.to_screen(self.menu_position);
+        menu.at_position(position).show(|ui| self.context_menu(ui));
+
+        let closed = was_open && !egui::Popup::is_id_open(ui.ctx(), id);
+        if closed && ui.memory(|memory| memory.focused().is_none()) {
+            output.response.request_focus();
+        }
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if enter && !was_open && output.response.has_focus() {
+            let mut blocks = self.state.selection.blocks();
+            if let (Some(&block), None) = (blocks.next(), blocks.next()) {
+                self.opened = Some(block);
+            }
+        }
     }
 
     /// Turns an action of the user into a change of the application. Each change
@@ -176,7 +204,7 @@ impl App {
 
     fn shortcuts(&mut self, ui: &egui::Ui) {
         // Text fields have their own undo.
-        if ui.ctx().egui_wants_keyboard_input() {
+        if ui.ctx().text_edit_focused() {
             return;
         }
         use egui::{Key, Modifiers};

@@ -254,6 +254,9 @@
 //! | Middle drag, Space + drag, scroll | Moves the canvas |
 //! | Ctrl + scroll, pinch | Zooms about the pointer |
 //!
+//! [Keyboard focus](#keyboard-focus) lists the keys of a widget that takes the
+//! focus.
+//!
 //! On macOS, the Command key takes the place of Ctrl.
 //!
 //! - Dragged blocks and corners align with other blocks, and otherwise snap to
@@ -269,6 +272,84 @@
 //!   the keyboard focus, such as a text field, or a button of the panel after the
 //!   Tab key. This includes the shortcuts for copy, cut and paste.
 //!   [`Flowgraph::keys`] switches the keys for editing off.
+//!
+//! # Keyboard focus
+//!
+//! [`Flowgraph::focusable`] lets the widget take the keyboard focus, which it does not
+//! do by default. The focus arrives with the Tab key, a press on the canvas, or
+//! [`Response::request_focus`](egui::Response::request_focus) on
+//! [`FlowgraphResponse::response`]. A frame shows it. A request without input of the
+//! user appears with the next repaint, which the application requests itself.
+//!
+//! With the focus, the keys for editing act wherever the pointer is, and a paste
+//! without the pointer over the canvas goes to the middle of the view. These keys act
+//! in addition:
+//!
+//! | Input | Effect |
+//! | - | - |
+//! | Tab, Shift + Tab | Selects the next or the previous block |
+//! | Arrow keys | Move the selected blocks, or the view without a selected block |
+//! | Escape while an arrow key is down | Cancels the movement |
+//! | Shift + F10, menu key | Asks for a context menu for the selection |
+//!
+//! - The blocks follow each other from left to right, then from top to bottom, by
+//!   their top left corners, and otherwise in drawing order. After the last block and
+//!   before the first one, the focus goes to the next or the previous widget. The
+//!   buttons of the panel come after the diagram. Wires are not in the order.
+//! - A focus that arrives with the Tab key leaves the selection as it is, and the next
+//!   Tab selects the first block, or Shift+Tab the last one. Otherwise, the order goes
+//!   on from the selected blocks.
+//! - A block that is selected or moved by a key comes into view. The zoom stays.
+//! - A press of an arrow key moves the blocks by one distance of the
+//!   [`grid`](Flowgraph::grid), or by 20 units without a grid. They do not align with
+//!   other blocks. A held key continues the preview, and one [`Move`](Event::Move)
+//!   follows when all arrow keys are up. The movement is cancelled if another widget
+//!   gets the focus.
+//! - The widget takes the keys of the table out of the input. All other keys stay there
+//!   for the application, such as Enter, function keys, and arrow keys with
+//!   modifiers. For Enter and Space, egui also reports
+//!   [`Response::clicked`](egui::Response::clicked) of the widget with the focus;
+//!   [`clicked_by`](egui::Response::clicked_by) reports the pointer only.
+//! - Escape without a movement takes the focus away, as from every widget of egui.
+//! - No key acts while a popup is open whose state egui keeps, such as a menu
+//!   ([`Popup::is_any_open`](egui::Popup::is_any_open)). Tooltips and popups with
+//!   [`Popup::open_bool`](egui::Popup::open_bool) leave the keys to the diagram. An
+//!   application with a menu of the latter kind gives the focus to an entry of the
+//!   menu, and requests it back for the diagram when the menu closes.
+//!
+//! [`Response::context_menu`](egui::Response::context_menu) opens a menu at a
+//! right-click only. This function opens it for every
+//! [`ContextMenu`](Event::ContextMenu), and returns the focus to the diagram:
+//!
+//! ```
+//! use egui_flowgraph::geom::{Diagram, Point};
+//! use egui_flowgraph::{Event, Flowgraph, FlowgraphState, egui};
+//!
+//! /// `menu_position` belongs to the application, as `state` does.
+//! fn show<D: Diagram>(
+//!     ui: &mut egui::Ui,
+//!     diagram: &D,
+//!     state: &mut FlowgraphState<D::BlockId, D::PortId, D::WireId>,
+//!     menu_position: &mut Point,
+//! ) {
+//!     let output = Flowgraph::new(diagram, state).focusable(true).show(ui);
+//!     let mut menu = egui::Popup::context_menu(&output.response);
+//!     let was_open = menu.is_open();
+//!     for event in &output.events {
+//!         if let Event::ContextMenu { position, .. } = event {
+//!             *menu_position = *position;
+//!             menu = menu.open_memory(Some(egui::SetOpenCommand::Bool(true)));
+//!         }
+//!     }
+//!     let position = output.transform.to_screen(*menu_position);
+//!     let id = menu.get_id();
+//!     menu.at_position(position).show(|ui| ui.button("Parameters"));
+//!     let is_open = egui::Popup::is_id_open(ui.ctx(), id);
+//!     if was_open && !is_open && ui.memory(|memory| memory.focused().is_none()) {
+//!         output.response.request_focus();
+//!     }
+//! }
+//! ```
 //!
 //! # Events
 //!
@@ -327,10 +408,11 @@
 //! - A menu entry sends
 //!   [`ViewportCommand::RequestPaste`](egui::ViewportCommand::RequestPaste), and the
 //!   text arrives as [`egui::Event::Paste`] in a later frame. The widget reports it
-//!   only while the pointer is over the canvas. An application with such an entry
-//!   takes the input out of [`InputState::events`](egui::InputState::events) before
-//!   it shows the widget, so that no text is pasted twice, and creates
-//!   [`Event::Paste`] itself. [`View::center`] gives the middle of the visible canvas.
+//!   only while the pointer is over the canvas or the widget has the keyboard focus.
+//!   An application with such an entry takes the input out of
+//!   [`InputState::events`](egui::InputState::events) before it shows the widget, so
+//!   that no text is pasted twice, and creates [`Event::Paste`] itself.
+//!   [`View::center`] gives the middle of the visible canvas.
 //!
 //! # Manual bends
 //!
@@ -616,6 +698,7 @@ mod edit;
 mod event;
 mod fade;
 mod interact;
+mod keyboard;
 mod labels;
 mod paint;
 mod state;

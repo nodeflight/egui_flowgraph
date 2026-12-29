@@ -17,7 +17,7 @@ use crate::geom::{Diagram, Endpoint, Hit, Point, Rect, RouteChange, Vec2, wires_
 /// to report, [`SelectionChanged`](Event::SelectionChanged) follows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event<B, P, W> {
-    /// The user selected or deselected items by click or marquee.
+    /// The user selected or deselected items by click, marquee or the Tab key.
     ///
     /// [`FlowgraphState::selection`](crate::FlowgraphState::selection) holds the
     /// new selection. A marquee gives one event at its end, and none if the
@@ -33,13 +33,20 @@ pub enum Event<B, P, W> {
     /// The item under the pointer is selected if it was not, and a click on
     /// empty canvas clears the selection. No separate
     /// [`SelectionChanged`](Event::SelectionChanged) follows.
+    ///
+    /// By key, the menu is for the selection, which stays as it is, and the target
+    /// comes into view.
     ContextMenu {
-        /// Item under the pointer; `None` over empty canvas.
+        /// Item under the pointer; `None` over empty canvas. By key, the first
+        /// selected block in the order of the Tab key, or else the first selected
+        /// wire; `None` without a selection.
         target: Option<Hit<B, P, W>>,
-        /// Position of the pointer on the canvas.
+        /// Position of the pointer on the canvas. By key, the middle of the block or
+        /// of the longest segment of the wire, or the middle of the view without a
+        /// target.
         position: Point,
     },
-    /// The user dragged the selected blocks.
+    /// The user moved the selected blocks, by a drag or by arrow keys.
     ///
     /// The application adds `offset` to the rectangles of `blocks` and stores the
     /// bends in `routes`, as one undo step.
@@ -151,7 +158,7 @@ pub enum Event<B, P, W> {
         /// Text as egui reports it.
         text: String,
         /// Position of the pointer on the canvas, or the middle of the view while
-        /// the pointer is on the panel with the view controls.
+        /// the pointer is on the panel with the view controls or outside the widget.
         position: Point,
     },
     /// The user drew a new wire, which

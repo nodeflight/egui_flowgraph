@@ -10,6 +10,7 @@ use crate::edit::{Edit, Overlay};
 use crate::fade::Fade;
 use crate::geom::{BlockOf, Corner, DEFAULT_STUB, Diagram, Hit, MazeRouter, Router, Scene, bounds};
 use crate::interact::{Interaction, Outcome, cursor, hovered, resizable_block, select_block};
+use crate::keyboard::{Focus, step_through};
 use crate::labels::Occupied;
 use crate::paint::Paint;
 use crate::state::{Drag, Item, Session};
@@ -40,6 +41,7 @@ pub struct Flowgraph<'a, D: Diagram> {
     grid: Option<f32>,
     label_zoom: f32,
     keys: bool,
+    focusable: bool,
     view_panel: ViewPanel,
     view_buttons: Option<&'a ViewButtons<'a>>,
     size: Option<egui::Vec2>,
@@ -48,9 +50,13 @@ pub struct Flowgraph<'a, D: Diagram> {
 
 /// Result of [`Flowgraph::show`].
 pub struct FlowgraphResponse<B, P, W> {
-    /// Response of the whole widget. Its
-    /// [`context_menu`](egui::Response::context_menu) shows a menu for
-    /// [`Event::ContextMenu`].
+    /// Response of the whole widget.
+    ///
+    /// Its [`context_menu`](egui::Response::context_menu) shows a menu for
+    /// [`Event::ContextMenu`] at a right-click. A menu that also opens by key needs
+    /// the code in [Keyboard focus](crate#keyboard-focus). With
+    /// [`Flowgraph::focusable`], [`request_focus`](egui::Response::request_focus)
+    /// gives the widget the keyboard focus.
     pub response: Response,
     /// Actions of the user during the frame.
     pub events: Vec<Event<B, P, W>>,
@@ -74,6 +80,7 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
             grid: Some(DEFAULT_GRID),
             label_zoom: DEFAULT_LABEL_ZOOM,
             keys: true,
+            focusable: false,
             view_panel: ViewPanel::Shown {
                 corner: Corner::BottomRight,
                 items: ViewItems::ALL,
@@ -125,10 +132,24 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
     /// shortcuts for copy, cut and paste give events, which they do by default.
     ///
     /// They act on the widget under the pointer while no widget has the keyboard
-    /// focus. An application with other keys turns this off and creates the
-    /// events with [`Action::event`](crate::Action::event).
+    /// focus, and on the widget with the focus, see
+    /// [`focusable`](Flowgraph::focusable). An application with other keys turns
+    /// this off and creates the events with [`Action::event`](crate::Action::event).
     pub const fn keys(mut self, enabled: bool) -> Self {
         self.keys = enabled;
+        self
+    }
+
+    /// Sets whether the widget takes the keyboard focus, which it does not do by
+    /// default.
+    ///
+    /// The focus arrives with the Tab key, a press on the canvas, or
+    /// [`Response::request_focus`] on [`FlowgraphResponse::response`]. A frame shows
+    /// it. Tab then goes through the blocks, and the arrow keys move them.
+    /// [Keyboard focus](crate#keyboard-focus) lists all keys. They do not depend on
+    /// [`keys`](Flowgraph::keys).
+    pub const fn focusable(mut self, enabled: bool) -> Self {
+        self.focusable = enabled;
         self
     }
 
@@ -179,7 +200,7 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
         let state = self.state;
         state.selection.retain_existing(&scene);
         // During an edit, the routes belong to its preview.
-        let was_editing = matches!(state.session.drag, Some(Drag::Edit { .. }));
+        let was_editing = state.session.drag.as_ref().is_some_and(Drag::is_edit);
         if !was_editing {
             state.session.routes.update(&scene, self.router);
         }
@@ -197,8 +218,13 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
         let id = self
             .id_salt
             .map_or(auto_id, |salt| ui.make_persistent_id(salt));
-        // Not focusable with the Tab key, because no key acts on the widget.
-        let response = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
+        let mut sense = Sense::CLICK | Sense::DRAG;
+        let mut step = None;
+        if self.focusable {
+            sense |= Sense::FOCUSABLE;
+            step = step_through(ui, id, &scene, state);
+        }
+        let response = ui.interact(rect, id, sense);
 
         // The size is not final in a sizing pass or while a panel opens.
         let is_sized = rect.width() >= 1.0 && rect.height() >= 1.0 && !ui.is_sizing_pass();
@@ -225,18 +251,34 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
                 None => View::default(),
             },
         };
-        let Outcome { mut events, edit } = Interaction {
+        let Outcome {
+            mut events,
+            edit,
+            mut reveal,
+        } = Interaction {
             ui,
             response: &response,
             scene: &scene,
             router: self.router,
             grid: self.grid,
             keys: self.keys,
+            focusable: self.focusable,
             on_panel: pointer_on_panel(ui, &response),
             state,
             view: &mut view,
         }
         .run();
+        if let Some(step) = step {
+            events.splice(0..0, step.event);
+            reveal = reveal.or(Some(step.block));
+        }
+        if let Some(content) = reveal
+            && is_sized
+        {
+            panel = panel.or_else(&mut place_panel);
+            let panel = panel.as_ref().map(|panel| panel.rect);
+            view = view.revealing(content, rect, panel);
+        }
         let rewired = edit.as_ref().and_then(|edit| edit.preview(&mut scene));
         // The wires that an edit does not touch stay in place until it ends.
         if edit.is_some() {
@@ -270,6 +312,7 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
             &response,
             &scene,
             state,
+            Focus::of(ui, id, self.focusable),
             edit.as_ref(),
             hovered.as_ref(),
         );
@@ -343,6 +386,9 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
             {
                 let origin = transform.to_screen(*origin);
                 paint.marquee(egui::Rect::from_two_pos(origin, pointer));
+            }
+            if self.focusable && response.has_focus() {
+                paint.focus_frame(rect);
             }
         }
 

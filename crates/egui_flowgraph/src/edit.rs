@@ -39,7 +39,8 @@ pub(crate) struct Edit<D: Diagram> {
     /// Event if the drag ended now; `None` if it changed nothing.
     pub(crate) event: Option<EventOf<D>>,
     pub(crate) overlay: Overlay<D>,
-    pub(crate) cursor: CursorIcon,
+    /// `None` leaves the cursor as it is.
+    pub(crate) cursor: Option<CursorIcon>,
 }
 
 /// Marks that exist only during the drag.
@@ -119,55 +120,22 @@ impl<'a, D: Diagram> EditContext<'a, D> {
     }
 
     fn move_blocks(&self, grabbed: Point) -> Option<Edit<D>> {
-        let is_moving = |id: &D::BlockId| self.selection.contains_block(id);
-        let (moving, others): (Vec<_>, Vec<_>) = self
-            .scene
-            .blocks()
-            .iter()
-            .partition(|block| is_moving(&block.id));
-        let start = moving
-            .iter()
-            .map(|block| block.rect)
-            .reduce(|a, b| a.union(&b))?;
-
+        let start = selected_bounds(self.scene, self.selection)?;
         let mut offset = self.offset(grabbed);
         let mut guides = vec![];
         if let Some(snapping) = self.snapping {
-            let others: Vec<Rect> = others.iter().map(|block| block.rect).collect();
+            let blocks = self.scene.blocks().iter();
+            let others = blocks.filter(|block| !self.selection.contains_block(&block.id));
+            let others: Vec<Rect> = others.map(|block| block.rect).collect();
             let snap = snapping.moved(start, offset, &others);
             offset = offset + snap.offset;
             guides = snap.guides;
         }
-        let event = (offset != Vec2::default()).then(|| {
-            // Wires inside the group keep their shape.
-            let mut routes: Vec<_> = self
-                .scene
-                .wires()
-                .iter()
-                .filter(|wire| is_moving(&wire.source.block) && is_moving(&wire.target.block))
-                .filter_map(|wire| match &wire.route {
-                    Route::Automatic => None,
-                    Route::Manual(bends) => Some(RouteChange {
-                        wire: wire.id.clone(),
-                        bends: bends.points().iter().map(|&bend| bend + offset).collect(),
-                    }),
-                })
-                .collect();
-            let rects = moving
-                .iter()
-                .map(|block| (&block.id, block.rect.translated(offset)));
-            let simplified = self.simplified_routes(rects, &routes);
-            routes.extend(simplified);
-            Event::Move {
-                blocks: moving.iter().map(|block| block.id.clone()).collect(),
-                offset,
-                routes,
-            }
-        });
+        let event = move_event(self.scene, self.router, self.selection, offset);
         Some(Edit {
             event,
             overlay: Overlay::Guides(guides),
-            cursor: CursorIcon::Move,
+            cursor: Some(CursorIcon::Move),
         })
     }
 
@@ -198,33 +166,11 @@ impl<'a, D: Diagram> EditContext<'a, D> {
             event: (offset != Vec2::default() && rect != start).then(|| Event::Resize {
                 block: id.clone(),
                 rect,
-                routes: self.simplified_routes([(id, rect)], &[]),
+                routes: simplified_routes(self.scene, self.router, [(id, rect)], &[]),
             }),
             overlay: Overlay::Guides(guides),
-            cursor: corner_cursor(corner),
+            cursor: Some(corner_cursor(corner)),
         })
-    }
-
-    /// Returns the wires that get simpler when blocks take new rectangles.
-    ///
-    /// The scene of the context is the one before the drag, so the result does
-    /// not depend on the way of the pointer. Wires in `shifted` are left out.
-    fn simplified_routes<'i>(
-        &self,
-        rects: impl IntoIterator<Item = (&'i D::BlockId, Rect)>,
-        shifted: &[RouteChange<D::WireId>],
-    ) -> Vec<RouteChange<D::WireId>>
-    where
-        D::BlockId: 'i,
-    {
-        let mut after = Scene::new(self.scene.diagram());
-        for (id, rect) in rects {
-            after.set_rect(id, rect);
-        }
-        for change in shifted {
-            after.take_wire(&change.wire);
-        }
-        after.simplified_routes(self.scene, self.router.stub())
     }
 
     fn drag_segment(
@@ -257,7 +203,7 @@ impl<'a, D: Diagram> EditContext<'a, D> {
                 bends: path.to_bends().points().to_vec(),
             }),
             overlay: Overlay::Guides(vec![]),
-            cursor: segment_cursor(from, to),
+            cursor: Some(segment_cursor(from, to)),
         })
     }
 
@@ -349,12 +295,99 @@ impl<'a, D: Diagram> EditContext<'a, D> {
                 allowed,
                 end,
             }),
-            cursor,
+            cursor: Some(cursor),
         })
     }
 }
 
+/// Returns the bounding box of the selected blocks; `None` without one.
+pub(crate) fn selected_bounds<D: Diagram>(
+    scene: &Scene<'_, D>,
+    selection: &Selection<D::BlockId, D::WireId>,
+) -> Option<Rect> {
+    let blocks = scene.blocks().iter();
+    blocks
+        .filter(|block| selection.contains_block(&block.id))
+        .map(|block| block.rect)
+        .reduce(|a, b| a.union(&b))
+}
+
+/// Returns the event that moves the selected blocks; `None` without a movement.
+fn move_event<D: Diagram>(
+    scene: &Scene<'_, D>,
+    router: &dyn Router,
+    selection: &Selection<D::BlockId, D::WireId>,
+    offset: Vec2,
+) -> Option<EventOf<D>> {
+    if offset == Vec2::default() {
+        return None;
+    }
+    let is_moving = |id: &D::BlockId| selection.contains_block(id);
+    let blocks = scene.blocks().iter();
+    let moving: Vec<_> = blocks.filter(|block| is_moving(&block.id)).collect();
+    // Wires inside the group keep their shape.
+    let mut routes: Vec<_> = scene
+        .wires()
+        .iter()
+        .filter(|wire| is_moving(&wire.source.block) && is_moving(&wire.target.block))
+        .filter_map(|wire| match &wire.route {
+            Route::Automatic => None,
+            Route::Manual(bends) => Some(RouteChange {
+                wire: wire.id.clone(),
+                bends: bends.points().iter().map(|&bend| bend + offset).collect(),
+            }),
+        })
+        .collect();
+    let rects = moving
+        .iter()
+        .map(|block| (&block.id, block.rect.translated(offset)));
+    let simplified = simplified_routes(scene, router, rects, &routes);
+    routes.extend(simplified);
+    Some(Event::Move {
+        blocks: moving.iter().map(|block| block.id.clone()).collect(),
+        offset,
+        routes,
+    })
+}
+
+/// Returns the wires that get simpler when blocks take new rectangles.
+///
+/// `scene` is the one before the drag, so the result does not depend on the way of
+/// the drag. Wires in `shifted` are left out.
+fn simplified_routes<'i, D: Diagram>(
+    scene: &Scene<'_, D>,
+    router: &dyn Router,
+    rects: impl IntoIterator<Item = (&'i D::BlockId, Rect)>,
+    shifted: &[RouteChange<D::WireId>],
+) -> Vec<RouteChange<D::WireId>>
+where
+    D::BlockId: 'i,
+{
+    let mut after = Scene::new(scene.diagram());
+    for (id, rect) in rects {
+        after.set_rect(id, rect);
+    }
+    for change in shifted {
+        after.take_wire(&change.wire);
+    }
+    after.simplified_routes(scene, router.stub())
+}
+
 impl<D: Diagram> Edit<D> {
+    /// Moves the selected blocks by `offset`, for keys instead of the pointer.
+    pub(crate) fn of_keys(
+        scene: &Scene<'_, D>,
+        router: &dyn Router,
+        selection: &Selection<D::BlockId, D::WireId>,
+        offset: Vec2,
+    ) -> Self {
+        Self {
+            event: move_event(scene, router, selection, offset),
+            overlay: Overlay::Guides(vec![]),
+            cursor: None,
+        }
+    }
+
     /// Changes the scene as the application changes the diagram for the event.
     ///
     /// Returns the wire that has a loose end, which the scene then lacks.

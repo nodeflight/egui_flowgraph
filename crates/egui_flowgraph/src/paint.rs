@@ -645,6 +645,13 @@ impl<D: Diagram> Paint<'_, D> {
         self.painter.rect(rect, 0, fill, stroke, StrokeKind::Inside);
     }
 
+    /// Paints the frame of a widget at `rect` that has the keyboard focus.
+    pub(crate) fn focus_frame(&self, rect: egui::Rect) {
+        let stroke = Stroke::new(2.0, accent(self.visuals));
+        self.painter
+            .rect_stroke(rect, 0, stroke, StrokeKind::Inside);
+    }
+
     pub(crate) fn marquee(&self, rect: egui::Rect) {
         let color = accent(self.visuals);
         let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 24);

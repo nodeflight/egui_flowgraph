@@ -35,7 +35,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(|context| {
             app::install_fonts(&context.egui_ctx);
-            Ok(Box::new(Window(app::App::default())))
+            let mut app = app::App::default();
+            app.focusable = true;
+            Ok(Box::new(Window(app)))
         }),
     )
 }

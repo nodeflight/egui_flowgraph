@@ -26,6 +26,8 @@ can move.
 - **Snapping** to the edges and centres of other blocks, and to a grid.
 - **View:** pan, zoom about the pointer, fit, and an optional panel with buttons
   whose text or icons the application replaces.
+- **Keyboard:** optional focus, with keys that go through the blocks, move them and
+  open a context menu.
 - **Custom drawing:** block symbols, wire styles, and decorations on wires.
   Colours follow the light and dark theme of egui.
 - **Routing** around blocks, with wires of different outputs beside each other. An
