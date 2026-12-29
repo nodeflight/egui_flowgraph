@@ -367,7 +367,19 @@ impl<'a> Search<'a> {
                 region.union(&Rect::from_corners(corner, corner))
             });
         match scope {
-            Scope::Near | Scope::Gaps => ends.expanded(self.stub * 1.5),
+            Scope::Near | Scope::Gaps => {
+                let distance = self.stub * 1.5;
+                let near_ports = [self.source, self.target].map(|exit| {
+                    let port = exit.port.position;
+                    Rect::from_corners(port, port).expanded(distance)
+                });
+                // The way past a text beside a port can lead outside.
+                let texts = self.request.texts.iter();
+                texts
+                    .filter(|rect| near_ports.iter().any(|near| near.overlaps(rect)))
+                    .map(|rect| rect.expanded(self.stub * TEXT_DISTANCE * 2.0))
+                    .fold(ends.expanded(distance), |region, rect| region.union(&rect))
+            }
             Scope::All => {
                 let blocks = self.request.obstacles.iter();
                 blocks
@@ -1781,6 +1793,68 @@ mod tests {
         let path = past_text(&blocks, text);
         assert!(crosses(&path, &[text]));
         assert!(!crosses(&path, &blocks), "{path:?}");
+    }
+
+    #[test]
+    fn wire_at_the_bottom_passes_beside_a_name() {
+        // The name starts beside the wire, closer than the distance from blocks.
+        let port = anchor(130.0, 40.0, Side::Bottom);
+        let others = [
+            (130.0, 200.0, Side::Top),
+            (60.0, 200.0, Side::Top),
+            (220.0, 200.0, Side::Top),
+            (260.0, 150.0, Side::Left),
+            (260.0, 150.0, Side::Bottom),
+            (20.0, 150.0, Side::Right),
+            // At the height of the names.
+            (20.0, 56.0, Side::Right),
+            (260.0, 56.0, Side::Left),
+            (260.0, 75.0, Side::Left),
+            (260.0, 95.0, Side::Top),
+            // Above them.
+            (260.0, 20.0, Side::Left),
+        ];
+        let mut around = 0;
+        for (x, y, side) in others {
+            let other = anchor(x, y, side);
+            let corner = other.position + other.normal() * -20.0 + Vec2::new(-20.0, -20.0);
+            let blocks = [
+                rect(100.0, 0.0, 60.0, 40.0),
+                Rect::from_min_size(corner, Vec2::new(40.0, 40.0)),
+            ];
+            for (source, target) in [(port, other), (other, port)] {
+                let route = |texts: &[Rect]| {
+                    let request = RouteRequest {
+                        source,
+                        target,
+                        obstacles: &blocks,
+                        texts,
+                        wires: &[],
+                        pending: &[],
+                        previous: None,
+                    };
+                    request.path(&MazeRouter::default()).unwrap()
+                };
+                let without = route(&[]);
+                for (gap, height) in [1.0, 4.0, 11.0]
+                    .into_iter()
+                    .flat_map(|gap| [12.0, 26.0, 40.0].map(|height| (gap, height)))
+                {
+                    let name = rect(130.0 + gap, 42.0, 70.0, height);
+                    let path = route(&[name]);
+                    assert!(!crosses(&path, &[name]), "{name:?} {path:?}");
+                    if crosses(&without, &[name]) {
+                        // Straight down past the name.
+                        let turn = path.corners().iter().find(|corner| corner.x == 130.0);
+                        assert!(turn.unwrap().y > name.max().y, "{name:?} {path:?}");
+                        around += 1;
+                    } else {
+                        assert_eq!(path, without, "{name:?}");
+                    }
+                }
+            }
+        }
+        assert!(around > 0);
     }
 
     #[test]
