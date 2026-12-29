@@ -144,7 +144,9 @@ impl<'a, P, T> Port<'a, P, T> {
     /// Draws a text in the block in place of the name; an empty one draws nothing.
     ///
     /// Screen readers and [`PortRef`] still have the name. An application that draws
-    /// another text shows the name elsewhere, for example under the pointer.
+    /// another text shows the name elsewhere, for example under the pointer. A text
+    /// that is too long for the block ends with an ellipsis, as a name does, see
+    /// [`Block::place_port_names`].
     pub fn with_text(mut self, text: impl Into<Cow<'a, str>>) -> Self {
         self.text = Some(text.into());
         self

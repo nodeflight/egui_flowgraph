@@ -12,7 +12,8 @@
 //!   [`Port`]s. The rectangle is the one that appears on the canvas. Ports are
 //!   given in the frame of a block that faces right, and [`Block::anchor`]
 //!   computes where they appear. [`PortNames`] decides which names are drawn,
-//!   [`Block::place_port_names`] places them without overlaps where possible, and
+//!   [`Block::place_port_names`] places them without overlaps where possible and
+//!   shortens those that are too long for the block, and
 //!   [`Scene::open_ports`] lists the ports without a wire.
 //! - A [`Wire`] connects an output to an input. Each [`Endpoint`] names both
 //!   block and port. The [`Route`] is automatic or holds the corner points

@@ -215,8 +215,10 @@
 //!   Port names appear from two ports in the same direction upwards.
 //!   [`Block::with_port_names`](geom::Block::with_port_names) with
 //!   [`PortNames::All`](geom::PortNames::All) shows them all. Crowded names at the
-//!   top or bottom are upright, and names that still overlap shrink, see
-//!   [`Block::place_port_names`](geom::Block::place_port_names).
+//!   top or bottom are upright, and names that still overlap shrink. A name that is
+//!   longer than the block shrinks by itself or ends with an ellipsis, see
+//!   [`Block::place_port_names`](geom::Block::place_port_names). Accessible names stay
+//!   complete.
 //! - [`Port::with_text`](geom::Port::with_text) draws another text in place of a port
 //!   name, such as a sign, or nothing. Accessible names keep the name.
 //! - A port without a wire has an open arrowhead that points into the block at an

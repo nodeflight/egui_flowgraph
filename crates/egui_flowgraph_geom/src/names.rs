@@ -1,5 +1,7 @@
 //! Placement of port names inside blocks.
 
+use std::borrow::Cow;
+
 use crate::{Anchor, Block, Point, Port, Rect, Side, Vec2};
 
 /// Distance of a text from the edge of the block, at the end of the text that
@@ -11,6 +13,15 @@ const INSET_ACROSS: f32 = 0.96;
 
 /// Smallest distance between the end of a text and another text.
 const GAP: f32 = 0.3;
+
+/// End of a name that is drawn shortened.
+const ELLIPSIS: char = '\u{2026}';
+
+/// Smallest size of a name, relative to the normal one.
+const MIN_SCALE: f32 = 0.5;
+
+/// Larger sizes, in the order in which they are tried.
+const STEPS: [f32; 5] = [1.0, 0.9, 0.8, 0.7, 0.6];
 
 /// Direction in which a text reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -90,9 +101,16 @@ impl TextPlace {
 /// [`Block::place_port_names`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct PortName<'a, P, T> {
-    /// The port. [`Port::drawn_text`] is the text at the place.
+    /// The port.
     pub port: &'a Port<'a, P, T>,
-    /// Place of the name on the canvas.
+    /// Text to draw at the place.
+    ///
+    /// Differs from [`Port::drawn_text`] exactly when the block has no room for all
+    /// of it. An application can then show the full name elsewhere, for example under
+    /// the pointer.
+    pub text: Cow<'a, str>,
+    /// Place of `text` on the canvas. Its width and rectangle belong to the shortened
+    /// text.
     pub place: TextPlace,
 }
 
@@ -110,9 +128,19 @@ impl<B, P, T> Block<'_, B, P, T> {
     /// - Names at the top are level, unless two of them would overlap. Then all
     ///   names at the top are upright, centred on their ports, and run from the
     ///   edge into the block. The same applies to the bottom.
-    /// - If names of the block still overlap, all of them shrink by one factor:
-    ///   the largest of `0.9`, `0.8` and so on down to `0.5` without an overlap.
-    ///   Names that overlap even at `0.5` have this size.
+    /// - A name that is longer than the block shrinks by the largest factor of `0.9`,
+    ///   `0.8` and so on down to `0.5` at which it fits. If it does not fit even at
+    ///   `0.5`, it has this size and ends with an ellipsis. The other names keep their
+    ///   size.
+    /// - If names of the block still overlap, the largest of the same factors without an
+    ///   overlap limits the size of all of them. Names that overlap even at `0.5` have
+    ///   this size. Those that meet from opposite sides then end with an ellipsis, and
+    ///   each has at least half of the length. Names that overlap for other reasons
+    ///   stay complete.
+    /// - A level name at the top or bottom can take the whole width of the block. One
+    ///   that is longer at the normal size moves along the edge to stay inside. A
+    ///   shorter one stays centred on its port, also where it leaves the block near a
+    ///   corner.
     ///
     /// Directions and sizes depend neither on the order of the ports nor on the
     /// position of the block. They stay the same at every zoom if `width` does
@@ -122,49 +150,6 @@ impl<B, P, T> Block<'_, B, P, T> {
         size: f32,
         width: impl Fn(&str) -> f32,
     ) -> Vec<PortName<'_, P, T>> {
-        let ports = self.ports.iter();
-        let names: Vec<_> = ports
-            .filter(|port| !port.drawn_text().is_empty() && self.shows_port_names(port.direction))
-            .map(|port| {
-                (
-                    port,
-                    self.orientation.canvas_side(port.side),
-                    width(port.drawn_text()),
-                )
-            })
-            .collect();
-        let place = |rect: &Rect, upright: &[Side], scale: f32| {
-            let size = size * scale;
-            let names = names.iter().map(move |&(port, side, width)| {
-                let anchor = Anchor {
-                    position: rect.point_on_side(side, port.offset),
-                    side,
-                };
-                let (direction, align, inset) = match side {
-                    Side::Left => (TextDirection::Level, TextAlign::Start, INSET),
-                    Side::Right => (TextDirection::Level, TextAlign::End, INSET),
-                    Side::Top if upright.contains(&side) => {
-                        (TextDirection::Upright, TextAlign::End, INSET)
-                    }
-                    Side::Bottom if upright.contains(&side) => {
-                        (TextDirection::Upright, TextAlign::Start, INSET)
-                    }
-                    Side::Top | Side::Bottom => {
-                        (TextDirection::Level, TextAlign::Middle, INSET_ACROSS)
-                    }
-                };
-                let place = TextPlace {
-                    position: anchor.position + anchor.normal() * (size * -inset),
-                    align,
-                    direction,
-                    size,
-                    width: width * size,
-                };
-                (side, PortName { port, place })
-            });
-            names.collect::<Vec<_>>()
-        };
-
         // The width and height of a block that moves vary by rounding errors.
         // Without the position and these errors, the decisions stay the same.
         let round = |length: f32| (length * 64.0).round() / 64.0;
@@ -172,22 +157,179 @@ impl<B, P, T> Block<'_, B, P, T> {
         let extent = Vec2::new(round(extent.x), round(extent.y));
         let local = Rect::from_min_size(Point::default(), extent);
 
-        let level = place(&local, &[], 1.0);
+        let ports = self.ports.iter();
+        let mut names: Vec<_> = ports
+            .filter(|port| !port.drawn_text().is_empty() && self.shows_port_names(port.direction))
+            .map(|port| {
+                let text = port.drawn_text();
+                let width = width(text);
+                Name {
+                    port,
+                    side: self.orientation.canvas_side(port.side),
+                    is_long: width * size > extent.x,
+                    scale: 1.0,
+                    text: Cow::Borrowed(text),
+                    width,
+                }
+            })
+            .collect();
+
         let mut upright = vec![Side::Top, Side::Bottom];
-        upright.retain(|side| overlap(level.iter().filter(|(at, _)| at == side)));
-        let steps = [1.0, 0.9, 0.8, 0.7, 0.6];
-        let scale = steps
-            .into_iter()
-            .find(|&scale| !overlap(place(&local, &upright, scale).iter()))
-            .unwrap_or(0.5);
-        let names = place(&self.rect, &upright, scale).into_iter();
-        names.map(|(_, name)| name).collect()
+        upright.retain(|side| {
+            let names = names.iter().filter(|name| name.side == *side);
+            overlap(names.map(|name| name.place(&local, &[], size)))
+        });
+        // Length shrinks and shortens only the name that is too long.
+        for name in &mut names {
+            let fits = |scale: &f32| {
+                let size = size * scale;
+                name.width * size <= name.room(extent, &upright, size)
+            };
+            if let Some(scale) = STEPS.into_iter().find(fits) {
+                name.scale = scale;
+            } else {
+                name.scale = MIN_SCALE;
+                let size = size * MIN_SCALE;
+                name.shorten(name.room(extent, &upright, size) / size, &width);
+            }
+        }
+        let size_of = |name: &Name<'_, P, T>, scale: f32| size * name.scale.min(scale);
+        let place = |name: &Name<'_, P, T>, rect: &Rect, scale: f32| {
+            name.place(rect, &upright, size_of(name, scale))
+        };
+        let is_free = |scale: &f32| !overlap(names.iter().map(|name| place(name, &local, *scale)));
+        let scale = STEPS.into_iter().find(is_free).unwrap_or_else(|| {
+            let size = size * MIN_SCALE;
+            let limits = limits(&names, &local, &upright, size);
+            for (name, limit) in names.iter_mut().zip(limits) {
+                name.shorten(limit / size, &width);
+            }
+            MIN_SCALE
+        });
+        let names = names.into_iter().map(|name| PortName {
+            place: place(&name, &self.rect, scale),
+            port: name.port,
+            text: name.text,
+        });
+        names.collect()
     }
 }
 
-/// Returns whether two of the names are closer than the gap.
-fn overlap<'a, P: 'a, T: 'a>(names: impl Iterator<Item = &'a (Side, PortName<'a, P, T>)>) -> bool {
-    let rects: Vec<Rect> = names.map(|(_, name)| name.place.spaced()).collect();
+/// Name before the decision on its size.
+struct Name<'a, P, T> {
+    port: &'a Port<'a, P, T>,
+    /// Side on the canvas.
+    side: Side,
+    text: Cow<'a, str>,
+    /// Width of `text` at the size `1.0`.
+    width: f32,
+    /// The complete level text at the normal size is wider than the block.
+    is_long: bool,
+    /// Largest size at which the name is not longer than the block, relative to the
+    /// normal one.
+    scale: f32,
+}
+
+impl<P, T> Name<'_, P, T> {
+    /// Returns the place in a block at `rect` with upright names at the sides
+    /// `upright`.
+    fn place(&self, rect: &Rect, upright: &[Side], size: f32) -> TextPlace {
+        let side = self.side;
+        let (direction, align, inset) = match side {
+            Side::Left => (TextDirection::Level, TextAlign::Start, INSET),
+            Side::Right => (TextDirection::Level, TextAlign::End, INSET),
+            Side::Top if upright.contains(&side) => (TextDirection::Upright, TextAlign::End, INSET),
+            Side::Bottom if upright.contains(&side) => {
+                (TextDirection::Upright, TextAlign::Start, INSET)
+            }
+            Side::Top | Side::Bottom => (TextDirection::Level, TextAlign::Middle, INSET_ACROSS),
+        };
+        let anchor = Anchor {
+            position: rect.point_on_side(side, self.port.offset),
+            side,
+        };
+        let mut position = anchor.position + anchor.normal() * (size * -inset);
+        let width = self.width * size;
+        if align == TextAlign::Middle && self.is_long {
+            // Distance from the middle of the block at which the text has the inset,
+            // as far as there is room for it.
+            let room = (rect.size().x - width) * 0.5;
+            let room = (room - size * INSET).max(0.0);
+            let center = rect.center().x;
+            position.x = center + (position.x - center).clamp(-room, room);
+        }
+        TextPlace {
+            position,
+            align,
+            direction,
+            size,
+            width,
+        }
+    }
+
+    /// Returns the length that the name can have in a block of the size `extent`.
+    fn room(&self, extent: Vec2, upright: &[Side], size: f32) -> f32 {
+        let length = match self.side {
+            Side::Left | Side::Right => extent.x,
+            side if upright.contains(&side) => extent.y,
+            // Centred on the port, without an inset.
+            Side::Top | Side::Bottom => return extent.x,
+        };
+        length - 2.0 * INSET * size
+    }
+
+    /// Shortens the text to the largest width up to `limit`, but at least to an
+    /// ellipsis. Both widths are for the size `1.0`.
+    fn shorten(&mut self, limit: f32, width: impl Fn(&str) -> f32) {
+        if self.width <= limit {
+            return;
+        }
+        let shortened = |end: usize| {
+            let mut text = self.text[..end].trim_end().to_owned();
+            text.push(ELLIPSIS);
+            text
+        };
+        let ends: Vec<usize> = self.text.char_indices().map(|(at, _)| at).collect();
+        let fitting = ends.partition_point(|&end| width(&shortened(end)) <= limit);
+        let text = shortened(ends[fitting.saturating_sub(1)]);
+        let shorter = width(&text);
+        // An ellipsis can be wider than a name of one narrow character.
+        if shorter < self.width {
+            self.width = shorter;
+            self.text = Cow::Owned(text);
+        }
+    }
+}
+
+/// Returns the largest length of each name at the smallest size.
+fn limits<P, T>(names: &[Name<'_, P, T>], local: &Rect, upright: &[Side], size: f32) -> Vec<f32> {
+    let places: Vec<_> = names
+        .iter()
+        .map(|name| name.place(local, upright, size))
+        .collect();
+    let limit = |(name, place): (&Name<'_, P, T>, &TextPlace)| {
+        let room = name.room(local.size(), upright, size);
+        if place.align == TextAlign::Middle {
+            return room;
+        }
+        let rect = place.spaced();
+        let shared = room - size * GAP;
+        let opposite = names.iter().zip(&places).filter(|(other, at)| {
+            other.side == name.side.opposite()
+                && at.direction == place.direction
+                && at.spaced().overlaps(&rect)
+        });
+        // The other name has the rest, by the same rule.
+        opposite
+            .map(|(_, other)| (shared * 0.5).max(shared - other.width))
+            .fold(room, f32::min)
+    };
+    names.iter().zip(&places).map(limit).collect()
+}
+
+/// Returns whether two of the places are closer than the gap.
+fn overlap(places: impl Iterator<Item = TextPlace>) -> bool {
+    let rects: Vec<Rect> = places.map(|place| place.spaced()).collect();
     let mut pairs = rects.iter().enumerate();
     pairs.any(|(i, a)| rects[..i].iter().any(|b| a.overlaps(b)))
 }
@@ -210,9 +352,20 @@ mod tests {
         Block::new(0, "block", rect, Orientation::Right, ports).with_port_names(PortNames::All)
     }
 
+    /// Width of characters of 5 by 10.
+    fn width(text: &str) -> f32 {
+        text.chars().count() as f32 * 0.5
+    }
+
+    /// Returns the texts that are drawn at the size 10.
+    fn texts(block: &TestBlock) -> Vec<String> {
+        let names = block.place_port_names(10.0, width).into_iter();
+        names.map(|name| name.text.into_owned()).collect()
+    }
+
     /// Places the names at the size 10, with characters of 5 by 10.
     fn places(block: &TestBlock) -> Vec<TextPlace> {
-        let names = block.place_port_names(10.0, |text| text.chars().count() as f32 * 0.5);
+        let names = block.place_port_names(10.0, width);
         names.into_iter().map(|name| name.place).collect()
     }
 
@@ -395,6 +548,268 @@ mod tests {
             .collect();
         let extent = |rng: &mut Rng| 20.0 + rng.below(10) as f32 * 10.0;
         block(rect(0.0, 0.0, extent(rng), extent(rng)), &ports)
+    }
+
+    #[test]
+    fn long_names_shrink_before_they_are_shortened() {
+        let at = |name: &'static str| {
+            let block = block(rect(0.0, 0.0, 40.0, 40.0), &[(Left, 0.5, name)]);
+            (size(&block), texts(&block).remove(0))
+        };
+        // The insets take 0.8 of the size, and each character 0.5.
+        assert_eq!(at("123456"), (10.0, "123456".into()));
+        assert_eq!(at("1234567"), (9.0, "1234567".into()));
+        assert_eq!(at("12345678901234"), (5.0, "12345678901234".into()));
+        assert_eq!(at("123456789012345"), (5.0, "1234567890123\u{2026}".into()));
+        // No blank before the ellipsis.
+        assert_eq!(at("123456789012 45"), (5.0, "123456789012\u{2026}".into()));
+    }
+
+    #[test]
+    fn a_short_name_beside_a_long_one_keeps_its_place() {
+        let long = "a name far longer than the block";
+        let sizes =
+            |places: &[TextPlace]| places.iter().map(|place| place.size).collect::<Vec<_>>();
+        let at = |ports: &[_]| places(&block(rect(0.0, 0.0, 40.0, 40.0), ports));
+        let alone = at(&[(Left, 0.8, "in")]);
+        let both = at(&[(Left, 0.2, long), (Left, 0.8, "in")]);
+        assert_eq!(alone[0].size, 10.0);
+        assert_eq!(both[1], alone[0]);
+        assert_eq!(both[0], at(&[(Left, 0.2, long)])[0]);
+        // Each name shrinks by itself.
+        let ports = [(Left, 0.2, "1234567"), (Left, 0.8, "123456789")];
+        assert_eq!(sizes(&at(&ports)), [9.0, 7.0]);
+        // An overlap limits both.
+        let meeting = at(&[(Left, 0.5, long), (Right, 0.5, "in")]);
+        assert_eq!(sizes(&meeting), [5.0, 5.0]);
+    }
+
+    #[test]
+    fn long_upright_names_end_inside_the_block() {
+        let name = "a name far longer than the block";
+        for side in [Top, Bottom] {
+            let ports = [(side, 0.4, name), (side, 0.6, name)];
+            let block = block(rect(0.0, 0.0, 100.0, 40.0), &ports);
+            assert_eq!(directions(&block), [Upright; 2]);
+            assert_eq!(texts(&block), ["a name far lo\u{2026}"; 2]);
+            for place in places(&block) {
+                assert!(block.rect.contains_rect(&place.rect()), "{place:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn long_level_names_move_inside_the_block() {
+        for side in [Top, Bottom] {
+            for offset in [0.0, 0.3, 1.0] {
+                // 45 long at the normal size, and 36 at 0.8.
+                let block = block(rect(0.0, 0.0, 40.0, 40.0), &[(side, offset, "123456789")]);
+                assert_eq!(directions(&block), [Level]);
+                assert_eq!(
+                    (size(&block), texts(&block)),
+                    (8.0, vec!["123456789".into()])
+                );
+                let place = places(&block)[0].rect();
+                assert!(block.rect.contains_rect(&place), "{offset} {place:?}");
+            }
+        }
+        // As long as the block, or shorter near a corner.
+        let whole = block(rect(0.0, 0.0, 40.0, 40.0), &[(Top, 0.5, "12345678")]);
+        assert_eq!(size(&whole), 10.0);
+        let corner = block(rect(0.0, 0.0, 40.0, 40.0), &[(Top, 0.0, "1234")]);
+        assert_eq!(places(&corner)[0].rect().min().x, -10.0);
+    }
+
+    #[test]
+    fn opposite_names_share_the_length() {
+        let long = "abcdefghijklmnopqrstuvwxyz";
+        let at = |left, right, height: f32| {
+            let ports = [(Left, 0.5, left), (Right, height, right)];
+            texts(&block(rect(0.0, 0.0, 54.0, 40.0), &ports))
+        };
+        // 54 - 4 for the insets and 1.5 for the gap leave 48.5, for characters of 2.5.
+        let half = "abcdefgh\u{2026}";
+        assert_eq!(at(long, long, 0.5), [half, half]);
+        let rest = "abcdefghijklmnop\u{2026}";
+        assert_eq!(at(long, "in", 0.5), [rest, "in"]);
+        assert_eq!(at("in", long, 0.5), ["in", rest]);
+        // In another row.
+        let alone = "abcdefghijklmnopqrs\u{2026}";
+        assert_eq!(at(long, long, 1.0), [alone, alone]);
+
+        let block = block(
+            rect(0.0, 0.0, 54.0, 40.0),
+            &[(Left, 0.5, long), (Right, 0.5, long)],
+        );
+        assert_free(&block);
+    }
+
+    #[test]
+    fn crowded_names_of_one_side_stay_complete() {
+        let ports = [(Left, 0.5, "abcd"), (Left, 0.55, "efgh")];
+        let block = block(rect(0.0, 0.0, 40.0, 40.0), &ports);
+        assert_eq!(size(&block), 5.0);
+        assert_eq!(texts(&block), ["abcd", "efgh"]);
+    }
+
+    #[test]
+    fn a_name_is_never_replaced_by_a_wider_ellipsis() {
+        let block = block(
+            rect(0.0, 0.0, 4.0, 40.0),
+            &[(Left, 0.5, "i"), (Left, 0.9, "wide")],
+        );
+        let width = |text: &str| text.chars().map(|c| if c == 'i' { 0.6 } else { 0.7 }).sum();
+        let names = block.place_port_names(10.0, width);
+        assert_eq!(names[0].text, "i");
+        assert_eq!(names[1].text, "\u{2026}");
+    }
+
+    #[test]
+    fn names_that_fit_are_measured_once() {
+        let calls = std::cell::Cell::new(0);
+        let ports = [(Left, 0.5, "in"), (Right, 0.5, "out"), (Top, 0.5, "reset")];
+        block(rect(0.0, 0.0, 100.0, 100.0), &ports).place_port_names(10.0, |text| {
+            calls.set(calls.get() + 1);
+            width(text)
+        });
+        assert_eq!(calls.get(), ports.len());
+    }
+
+    /// Places the names by the rule for overlaps alone, for blocks at the origin.
+    fn placed_by_overlap(block: &TestBlock) -> Vec<TextPlace> {
+        let place = |port: &Port<'_, usize, ()>, upright: &[Side], size: f32| {
+            let side = block.orientation.canvas_side(port.side);
+            let is_upright = upright.contains(&side);
+            let (align, inset) = match side {
+                Left => (TextAlign::Start, 0.4),
+                Right => (TextAlign::End, 0.4),
+                Top if is_upright => (TextAlign::End, 0.4),
+                Bottom if is_upright => (TextAlign::Start, 0.4),
+                Top | Bottom => (TextAlign::Middle, 0.96),
+            };
+            let position = block.rect.point_on_side(side, port.offset);
+            let normal = Anchor { position, side }.normal();
+            TextPlace {
+                position: position + normal * (size * -inset),
+                align,
+                direction: if is_upright { Upright } else { Level },
+                size,
+                width: width(&port.name) * size,
+            }
+        };
+        let mut upright = vec![Top, Bottom];
+        upright.retain(|side| {
+            let ports = block.ports.iter();
+            let at_side = ports.filter(|p| block.orientation.canvas_side(p.side) == *side);
+            overlap(at_side.map(|port| place(port, &[], 10.0)))
+        });
+        let at = |scale: f32| {
+            let ports = block.ports.iter();
+            ports
+                .map(|port| place(port, &upright, 10.0 * scale))
+                .collect::<Vec<_>>()
+        };
+        let free = [1.0, 0.9, 0.8, 0.7, 0.6].into_iter().map(at);
+        let mut free = free.filter(|places| !overlap(places.iter().copied()));
+        free.next().unwrap_or_else(|| at(0.5))
+    }
+
+    #[test]
+    fn length_does_not_matter_in_blocks_without_long_names() {
+        let mut rng = Rng::new(17);
+        let mut checked = [0, 0];
+        for _ in 0..3000 {
+            let mut block = random(&mut rng);
+            block.orientation = Orientation::ALL[rng.below(4)];
+            let expected = placed_by_overlap(&block);
+            let extent = block.rect.size();
+            let fits = |place: &TextPlace| {
+                let length = place.width / place.size * 10.0;
+                match (place.direction, place.align) {
+                    (Level, TextAlign::Middle) => length <= extent.x,
+                    (Level, _) => length + 8.0 <= extent.x,
+                    (Upright, _) => length + 8.0 <= extent.y,
+                }
+            };
+            if !expected.iter().all(fits) {
+                continue;
+            }
+            let is_smallest = expected.iter().any(|place| place.size == 5.0);
+            checked[usize::from(is_smallest)] += 1;
+            let names = block.place_port_names(10.0, width);
+            for (name, expected) in names.iter().zip(&expected) {
+                if name.text == name.port.name {
+                    assert_eq!(name.place, *expected, "{block:?}");
+                } else {
+                    // Meets another name at the smallest size.
+                    assert_eq!((name.place.size, expected.size), (5.0, 5.0));
+                }
+            }
+        }
+        assert!(checked[0] > 500 && checked[1] > 100, "{checked:?}");
+    }
+
+    #[test]
+    fn no_name_passes_the_opposite_edge() {
+        let mut rng = Rng::new(13);
+        for _ in 0..2000 {
+            let mut block = random(&mut rng);
+            block.orientation = Orientation::ALL[rng.below(4)];
+            for port in &mut block.ports {
+                port.name = "x".repeat(1 + rng.below(40)).into();
+            }
+            // Blocks that move have rounding errors.
+            let area = block.rect.expanded(0.02);
+            for name in block.place_port_names(10.0, width) {
+                let (rect, port) = (name.place.rect(), name.port);
+                let inside = match block.orientation.canvas_side(port.side) {
+                    Left => rect.max().x <= area.max().x,
+                    Right => rect.min().x >= area.min().x,
+                    Top | Bottom if name.place.direction == Upright => {
+                        rect.min().y >= area.min().y && rect.max().y <= area.max().y
+                    }
+                    Top | Bottom => {
+                        let is_short = width(&port.name) * 10.0 <= block.rect.size().x;
+                        is_short || (rect.min().x >= area.min().x && rect.max().x <= area.max().x)
+                    }
+                };
+                assert!(inside, "{rect:?} {:?} {:?}", port.name, block.rect);
+            }
+        }
+    }
+
+    #[test]
+    fn place_is_the_area_of_the_drawn_text() {
+        let ports = [(Left, 0.5, "a name far longer than the block")];
+        let block = block(rect(0.0, 0.0, 40.0, 40.0), &ports);
+        let names = block.place_port_names(10.0, width);
+        let PortName { port, text, place } = &names[0];
+        // 40 - 2 * 2 leave 36 for characters of 2.5.
+        assert_eq!(text, "a name far lo\u{2026}");
+        assert_eq!(place.width, width(text) * place.size);
+        assert!(place.width < width(port.drawn_text()) * place.size);
+        assert_eq!(place.rect(), rect(2.0, 17.5, 35.0, 5.0));
+        assert!(block.rect.contains_rect(&place.rect()));
+    }
+
+    #[test]
+    fn text_differs_from_the_name_exactly_when_shortened() {
+        let mut rng = Rng::new(11);
+        let mut shortened = 0;
+        for _ in 0..500 {
+            let mut block = random(&mut rng);
+            for port in &mut block.ports {
+                port.name = "x".repeat(1 + rng.below(40)).into();
+            }
+            for PortName { port, text, place } in block.place_port_names(10.0, width) {
+                assert_eq!(place.width, width(&text) * place.size);
+                let is_shorter = place.width < width(port.drawn_text()) * place.size;
+                assert_eq!(text != port.drawn_text(), is_shorter);
+                assert_eq!(text.ends_with(ELLIPSIS), is_shorter);
+                shortened += usize::from(is_shorter);
+            }
+        }
+        assert!(shortened > 100, "{shortened}");
     }
 
     #[test]

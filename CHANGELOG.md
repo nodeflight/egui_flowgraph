@@ -58,7 +58,9 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
   direction upwards, or always.
 - `Block::place_port_names`, which places the drawn port names of a block. Crowded
   names at the top or bottom are upright, and names that still overlap shrink
-  together, down to half their size. The widget and the SVG export use it.
+  together, down to half their size. A name that is longer than the block shrinks by
+  itself, and ends with an ellipsis if it is too long even then; `PortName::text` is the
+  text to draw. The widget and the SVG export use it.
 - `svg_port_names` and `svg_text_width`, the places and the text widths of the SVG
   export, for applications that draw their own blocks in it.
 - `Port::with_text`, a text such as a sign that is drawn in place of the name, or

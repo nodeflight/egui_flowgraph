@@ -247,6 +247,26 @@ fn a_port_shows_its_text_and_keeps_its_name() {
 }
 
 #[test]
+fn a_long_name_is_drawn_shortened_and_stays_accessible() {
+    let long = "a name that is much too long for a block of this width";
+    let mut ports = ports();
+    let (_, _, _, single) = &mut ports.blocks[0];
+    *single = vec![
+        Port::input(0, long, 0.5, ()),
+        port(1, Direction::Output, Side::Right, 0.0),
+    ];
+    ports.blocks.truncate(1);
+    ports.wires.clear();
+    let harness = harness(Theme::Light, ports);
+    let texts = painted_texts(&harness);
+    let drawn = texts.iter().find_map(|text| text.strip_suffix('\u{2026}'));
+    let drawn = drawn.expect("a shortened name");
+    assert!(drawn.len() > 10 && long.starts_with(drawn), "{texts:?}");
+    assert!(texts.contains(&"out 1".to_owned()));
+    harness.get_by_label(&format!("Right: {long}"));
+}
+
+#[test]
 fn hovered_port_shows_its_direction() {
     let mut harness = harness(Theme::Light, ports());
     let output = harness.get_by_label("Right: in 0").rect().center();

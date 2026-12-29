@@ -215,8 +215,8 @@ pub fn render_svg<D: Diagram>(
             BlockBody::Rectangle => occupied.extend(canvas.rectangle(block, &port_names)),
             BlockBody::Custom(elements) => canvas.line(&elements),
         }
-        for PortName { port, place } in &port_names {
-            canvas.text(place, port.drawn_text());
+        for PortName { text, place, .. } in &port_names {
+            canvas.text(place, text);
         }
         occupied.extend(style.occupied(block));
     }
@@ -628,7 +628,7 @@ mod tests {
     #[test]
     fn crowded_names_are_upright_and_inside_the_view() {
         let ports = [0.4, 0.6].map(|at| Port::input(0, "long name", at, ()).on_side(Side::Top));
-        // The names are 46.98 long and leave the block at the bottom.
+        // The names are 46.98 long at the normal size, and 23.49 at half of it.
         let rect = Rect::from_corners(Point::default(), Point::new(100.0, 30.0));
         let block = Block::<u8, u8, ()>::new(0, "B", rect, Orientation::Right, ports);
         let names = svg_port_names(&block, 12.0);
@@ -637,16 +637,75 @@ mod tests {
             bounds: None,
             font: 12.0,
         };
-        for PortName { port, place } in &names {
-            canvas.text(place, port.drawn_text());
+        for PortName { text, place, .. } in &names {
+            canvas.text(place, text);
         }
-        let expected = r#"<text x="40" y="6.75" font-size="9" text-anchor="end" transform="rotate(-90 40 3.6)">long name</text>
-<text x="60" y="6.75" font-size="9" text-anchor="end" transform="rotate(-90 60 3.6)">long name</text>
+        let expected = r#"<text x="40" y="3.38" font-size="4.5" text-anchor="end" transform="rotate(-90 40 1.8)">long name</text>
+<text x="60" y="3.38" font-size="4.5" text-anchor="end" transform="rotate(-90 60 1.8)">long name</text>
 "#;
         assert_eq!(canvas.body, expected);
         let bounds = canvas.bounds.unwrap();
         assert_eq!(bounds, names[0].place.rect().union(&names[1].place.rect()));
-        assert!((bounds.max().y - 50.58).abs() < 1e-3, "{bounds:?}");
+        assert!((bounds.max().y - 25.29).abs() < 1e-3, "{bounds:?}");
+        assert!(rect.contains_rect(&bounds));
+    }
+
+    fn render_single(diagram: &impl Diagram) -> String {
+        render_svg(
+            &Scene::new(diagram),
+            &SimpleRouter::default(),
+            &DefaultStyle,
+        )
+    }
+
+    /// Returns a diagram of one block of 100 by 40 with one input, whose name is
+    /// drawn.
+    fn single(name: &'static str, side: Side, offset: f32) -> impl Diagram {
+        struct Single(Port<'static, u8, ()>);
+        impl Diagram for Single {
+            type BlockId = u8;
+            type PortId = u8;
+            type WireId = u8;
+            type PortType = ();
+            fn blocks(&self) -> impl Iterator<Item = crate::BlockOf<'_, Self>> {
+                let rect = Rect::from_corners(Point::default(), Point::new(100.0, 40.0));
+                let ports = [self.0.clone()];
+                let block = Block::new(0, "B", rect, Orientation::Right, ports);
+                [block.with_port_names(crate::PortNames::All)].into_iter()
+            }
+            fn wires(&self) -> impl Iterator<Item = WireOf<'_, Self>> {
+                std::iter::empty()
+            }
+            fn can_connect(
+                &self,
+                _: crate::PortRefOf<'_, Self>,
+                _: crate::PortRefOf<'_, Self>,
+                _: Option<&u8>,
+            ) -> bool {
+                false
+            }
+        }
+        Single(Port::input(0, name, offset, ()).on_side(side))
+    }
+
+    #[test]
+    fn view_contains_a_name_that_leaves_its_block() {
+        // 78.3 long, centred on the corner.
+        let svg = render_single(&single("fifteen letters", Side::Top, 0.0));
+        assert!(svg.contains(">fifteen letters</text>"), "{svg}");
+        let view = svg.split("viewBox=\"").nth(1).unwrap();
+        let left: f32 = view.split(' ').next().unwrap().parse().unwrap();
+        assert!(left <= -39.15, "{left}");
+    }
+
+    #[test]
+    fn long_names_are_drawn_shortened() {
+        let name = "a name that is much too long for this block";
+        let svg = render_single(&single(name, Side::Left, 0.5));
+        // 100 - 2 * 1.8 leave room for 36 characters of 2.61.
+        let expected = ">a name that is much too long for th\u{2026}</text>";
+        assert!(svg.contains(expected), "{svg}");
+        assert!(!svg.contains(name));
     }
 
     #[test]
