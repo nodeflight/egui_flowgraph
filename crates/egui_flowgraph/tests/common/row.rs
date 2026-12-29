@@ -4,8 +4,8 @@ use egui_flowgraph::egui::{
     Event as Input, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, TouchPhase, Ui, Vec2, vec2,
 };
 use egui_flowgraph::geom::{
-    self, Block, BlockOf, Diagram, Endpoint, Orientation, Point, Port, PortRefOf, Rect, Route,
-    Wire, WireOf,
+    self, Block, BlockOf, CanConnect, Diagram, Endpoint, Orientation, Point, Port, PortRefOf, Rect,
+    Route, Wire, WireOf,
 };
 use egui_flowgraph::{EventOf, Flowgraph, FlowgraphState, Transform, View, Viewport};
 use egui_kittest::Harness;
@@ -50,8 +50,8 @@ impl Diagram for Row {
         _: PortRefOf<'_, Self>,
         _: PortRefOf<'_, Self>,
         _: Option<&usize>,
-    ) -> bool {
-        true
+    ) -> CanConnect {
+        CanConnect::Yes
     }
 }
 

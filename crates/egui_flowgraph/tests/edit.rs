@@ -3,14 +3,16 @@
 
 mod common;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 use egui_flowgraph::egui::{
-    self, CursorIcon, Event as Input, Key, Modifiers, PointerButton, Pos2, Ui, vec2,
+    self, Color32, CursorIcon, Event as Input, Key, Modifiers, PointerButton, Pos2, Shape, Theme,
+    Ui, epaint::ColorMode, vec2,
 };
 use egui_flowgraph::geom::{
-    Block, BlockOf, Diagram, Endpoint, MazeRouter, Orientation, Path, Point, Port, PortRefOf, Rect,
-    Route, RouteChange, Router, Routes, Scene, SimpleRouter, Wire, WireOf,
+    Block, BlockOf, CanConnect, Diagram, Endpoint, MazeRouter, Orientation, Path, Point, Port,
+    PortRefOf, Rect, Route, RouteChange, Router, Routes, Scene, SimpleRouter, Wire, WireOf,
 };
 use egui_flowgraph::*;
 use egui_kittest::Harness;
@@ -43,6 +45,8 @@ struct Link {
 /// takes one wire.
 #[derive(Clone, Debug, PartialEq)]
 struct Model {
+    /// Allows wires between ports of different types, as mismatches.
+    allows_mismatch: bool,
     nodes: Vec<Node>,
     links: Vec<Link>,
 }
@@ -80,6 +84,7 @@ impl Model {
     /// A, B and C in a row and wired in a chain, with more blocks below.
     fn new() -> Self {
         Self {
+            allows_mismatch: false,
             nodes: vec![
                 node("A", 0.0, 0.0),
                 node("B", 200.0, 0.0),
@@ -207,10 +212,28 @@ impl Diagram for Model {
         source: PortRefOf<'_, Self>,
         target: PortRefOf<'_, Self>,
         replaced: Option<&u32>,
-    ) -> bool {
+    ) -> CanConnect {
         let end = target.endpoint();
         let mut others = self.links.iter().filter(|link| Some(&link.id) != replaced);
-        source.port.port_type == target.port.port_type && !others.any(|link| link.target == end)
+        if others.any(|link| link.target == end) {
+            CanConnect::No
+        } else if source.port.port_type == target.port.port_type {
+            CanConnect::Yes
+        } else if self.allows_mismatch {
+            CanConnect::Mismatch
+        } else {
+            CanConnect::No
+        }
+    }
+
+    fn mismatch_reason(
+        &self,
+        source: PortRefOf<'_, Self>,
+        target: PortRefOf<'_, Self>,
+        _replaced: Option<&u32>,
+    ) -> Option<Cow<'_, str>> {
+        let text = format!("{} does not fit {}", source.block.id, target.block.id);
+        Some(text.into())
     }
 
     fn min_size(&self, block: &BlockOf<'_, Self>) -> Option<geom::Vec2> {
@@ -1031,6 +1054,111 @@ fn refused_and_empty_drops_give_no_event() {
         assert_eq!(icon(&h), cursor, "{to:?}");
         release(&mut h, to);
         assert!(h.state().events.is_empty(), "{to:?}");
+    }
+}
+
+fn mismatching(zoom: f32) -> Test {
+    let mut h = zoomed(zoom);
+    h.state_mut().model.allows_mismatch = true;
+    h.run();
+    h
+}
+
+/// Returns whether a ring around a canvas position, or a line that touches it, has a
+/// colour.
+fn is_marked(h: &Test, at: (f32, f32), color: Color32) -> bool {
+    fn marks(shape: &Shape, at: Pos2, color: Color32) -> bool {
+        let is_near = |point: &Pos2| point.distance(at) < 1.0;
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().any(|shape| marks(shape, at, color)),
+            Shape::Circle(ring) => ring.stroke.color == color && is_near(&ring.center),
+            Shape::LineSegment { points, stroke } => {
+                stroke.color == color && points.iter().any(is_near)
+            }
+            Shape::Path(path) => {
+                path.stroke.color == ColorMode::Solid(color) && path.points.iter().any(is_near)
+            }
+            _ => false,
+        }
+    }
+    let at = screen(h, at.0, at.1);
+    let shapes = &h.output().shapes;
+    shapes
+        .iter()
+        .any(|clipped| marks(&clipped.shape, at, color))
+}
+
+#[test]
+fn a_wire_that_does_not_fit_connects_at_every_zoom() {
+    for zoom in [0.2, 0.5, 1.0, 2.0] {
+        let mut h = mismatching(zoom);
+        drag_by(&mut h, (60.0, 20.0), (140.0, 150.0));
+        let expected = Event::Connect {
+            source: end("A", "out"),
+            target: end("Flag", "a"),
+        };
+        assert_eq!(h.state().events, [expected], "{zoom}");
+    }
+}
+
+#[test]
+fn a_moved_end_connects_where_it_does_not_fit() {
+    let mut h = mismatching(1.0);
+    drag_by(&mut h, (200.0, 10.0), (0.0, 160.0));
+    let expected = Event::Reconnect {
+        wire: 0,
+        source: end("A", "out"),
+        target: end("Flag", "a"),
+    };
+    assert_eq!(h.state().events, [expected]);
+}
+
+#[test]
+fn a_fitting_port_wins_unless_the_pointer_is_on_the_other_one() {
+    // `b` of `B` is at y = 30, and `a` of `Flag` at y = 55.
+    for (y, target) in [(44.0, end("B", "b")), (52.0, end("Flag", "a"))] {
+        let mut h = mismatching(1.0);
+        let nodes = &mut h.state_mut().model.nodes;
+        nodes
+            .iter_mut()
+            .find(|node| node.id == "Flag")
+            .unwrap()
+            .rect = rect(200.0, 45.0, 60.0, 40.0);
+        h.run();
+        drag_by(&mut h, (60.0, 20.0), (140.0, y - 20.0));
+        let source = end("A", "out");
+        assert_eq!(h.state().events, [Event::Connect { source, target }], "{y}");
+    }
+}
+
+#[test]
+fn a_caught_port_that_does_not_fit_shows_the_reason_and_the_error_colour() {
+    let (output, fitting, mismatched) = ((60.0, 20.0), (200.0, 30.0), (200.0, 170.0));
+    for theme in [Theme::Light, Theme::Dark] {
+        let mut h = mismatching(1.0);
+        h.ctx.set_theme(theme);
+        h.run();
+        let error = h.ctx.global_style().visuals.error_fg_color;
+        let reason = "A does not fit Flag";
+        assert!(!is_marked(&h, mismatched, error));
+        begin(&mut h, output, (60.0, 80.0));
+        // On empty canvas, only the port has the colour.
+        assert!(is_marked(&h, mismatched, error));
+        assert!(!is_marked(&h, fitting, error));
+        assert!(!is_marked(&h, output, error));
+        assert!(h.query_by_value(reason).is_none());
+        for (at, is_mismatch) in [(mismatched, true), (fitting, false)] {
+            let position = screen(&h, at.0, at.1);
+            h.hover_at(position);
+            h.run_steps(3);
+            assert_eq!(h.query_by_value(reason).is_some(), is_mismatch);
+            assert_eq!(is_marked(&h, at, error), is_mismatch);
+            // The line of the wire begins here.
+            assert_eq!(is_marked(&h, output, error), is_mismatch);
+            assert_eq!(icon(&h), CursorIcon::Grabbing);
+        }
+        release(&mut h, fitting);
+        assert!(!is_marked(&h, mismatched, error));
     }
 }
 

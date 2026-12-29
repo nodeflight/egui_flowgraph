@@ -547,16 +547,24 @@ impl<D: Diagram> Paint<'_, D> {
             LooseEnd::Caught { port, path, .. } => (Some(port), rewired, path.as_ref()),
             LooseEnd::Free { path, .. } => (None, rewired, path.as_ref()),
         };
-        for port in &wiring.allowed {
+        let color = |fits: bool| {
+            if fits {
+                accent(self.visuals)
+            } else {
+                self.visuals.error_fg_color
+            }
+        };
+        for (port, &fits) in &wiring.allowed {
             // The arrowhead takes the place of the ring.
             if caught != Some(port) {
-                self.port_ring(port);
+                self.port_ring(port, color(fits));
             }
         }
+        let fits = caught.is_none_or(|port| wiring.allowed.get(port) != Some(&false));
         if let Some(Ok(anchor)) = caught.map(|port| self.scene.anchor(port)) {
             let center = self.transform.to_screen(anchor.position);
             let scale = self.transform.mark_scale();
-            let stroke = Stroke::new(3.0 * scale, accent(self.visuals));
+            let stroke = Stroke::new(3.0 * scale, color(fits));
             self.painter
                 .circle_stroke(center, PORT_RING_RADIUS * 2.0 * scale, stroke);
         }
@@ -569,13 +577,15 @@ impl<D: Diagram> Paint<'_, D> {
                 selected: true,
                 hovered: false,
             };
+            let style = style.highlighted(selected, self.visuals);
             let style = WireStyle {
+                color: if fits { style.color } else { color(false) },
                 dash: if caught.is_some() {
                     vec![]
                 } else {
                     vec![5.0, 4.0]
                 },
-                ..style.highlighted(selected, self.visuals)
+                ..style
             };
             let arrow = valid_font_size(self.appearance.font_size()) * 0.65;
             self.line(self.painter, path.points(), &style, arrow);
@@ -589,12 +599,12 @@ impl<D: Diagram> Paint<'_, D> {
 
     /// Paints a ring around a port, with an arrowhead that shows the direction of
     /// the signal.
-    pub(crate) fn port_ring(&self, port: &EndpointOf<D>) {
+    pub(crate) fn port_ring(&self, port: &EndpointOf<D>, color: Color32) {
         if let Ok(port) = self.scene.port(port) {
             let anchor = port.anchor();
             let center = self.transform.to_screen(anchor.position);
             let scale = self.transform.mark_scale();
-            let stroke = Stroke::new(2.0 * scale, accent(self.visuals));
+            let stroke = Stroke::new(2.0 * scale, color);
             let fill = self.visuals.panel_fill;
             self.painter
                 .circle(center, PORT_RING_RADIUS * scale, fill, stroke);
@@ -604,7 +614,7 @@ impl<D: Diagram> Paint<'_, D> {
             let inwards = vec2(anchor.normal().x, anchor.normal().y) * (length * -0.5);
             let corners = port.mark(length / self.transform.scale());
             let corners = corners.map(|corner| self.transform.to_screen(corner) + inwards);
-            let stroke = Stroke::new(1.5 * scale, accent(self.visuals));
+            let stroke = Stroke::new(1.5 * scale, color);
             self.painter.add(Shape::line(corners.to_vec(), stroke));
         }
     }
@@ -664,7 +674,7 @@ impl<D: Diagram> Wiring<D> {
     /// Returns whether the drag paints something else at a port without a wire.
     fn replaces_mark(&self, port: &PortRefOf<'_, D>) -> bool {
         let port = port.endpoint();
-        self.fixed == port || self.allowed.contains(&port)
+        self.fixed == port || self.allowed.contains_key(&port)
     }
 
     /// Returns whether the wire starts at the block or can end there.
@@ -673,7 +683,7 @@ impl<D: Diagram> Wiring<D> {
         self.fixed.block == block.id
             || ports.any(|port| {
                 let port = Endpoint::new(block.id.clone(), port.id.clone());
-                self.allowed.contains(&port)
+                self.allowed.contains_key(&port)
             })
     }
 }

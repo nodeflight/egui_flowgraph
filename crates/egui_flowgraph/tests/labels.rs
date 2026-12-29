@@ -4,8 +4,8 @@ mod common;
 
 use egui_flowgraph::egui::{PointerButton, Pos2, Theme, Ui, vec2};
 use egui_flowgraph::geom::{
-    Block, BlockOf, Diagram, Endpoint, Hit, Orientation, Point, Port, PortRefOf, Rect, Route,
-    TextPlace, Vec2, Wire, WireOf,
+    Block, BlockOf, CanConnect, Diagram, Endpoint, Hit, Orientation, Point, Port, PortRefOf, Rect,
+    Route, TextPlace, Vec2, Wire, WireOf,
 };
 use egui_flowgraph::{
     Appearance, Flowgraph, FlowgraphResponse, FlowgraphState, LabelPainter, LabelPosition,
@@ -58,8 +58,8 @@ impl Diagram for Signals {
         _: PortRefOf<'_, Self>,
         _: PortRefOf<'_, Self>,
         _: Option<&usize>,
-    ) -> bool {
-        true
+    ) -> CanConnect {
+        CanConnect::Yes
     }
 }
 

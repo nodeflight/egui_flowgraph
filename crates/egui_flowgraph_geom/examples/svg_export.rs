@@ -113,10 +113,11 @@ impl Diagram for Loop {
         _: PortRefOf<'_, Self>,
         target: PortRefOf<'_, Self>,
         replaced: Option<&usize>,
-    ) -> bool {
+    ) -> CanConnect {
         let end = target.endpoint();
         let mut others = self.wires().filter(|wire| Some(&wire.id) != replaced);
-        !others.any(|wire| wire.target == end)
+        let is_allowed = !others.any(|wire| wire.target == end);
+        is_allowed.into()
     }
 }
 

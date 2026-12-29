@@ -86,8 +86,8 @@ impl Diagram for Model {
         _: PortRefOf<'_, Self>,
         _: PortRefOf<'_, Self>,
         _: Option<&usize>,
-    ) -> bool {
-        true
+    ) -> CanConnect {
+        CanConnect::Yes
     }
 }
 

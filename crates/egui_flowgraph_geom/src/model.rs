@@ -35,7 +35,7 @@ pub trait Diagram {
     /// Lists the wires in drawing order, the topmost last.
     fn wires(&self) -> impl Iterator<Item = WireOf<'_, Self>>;
 
-    /// Decides whether a wire from `source` to `target` is allowed.
+    /// Decides whether a wire from `source` to `target` is allowed, and whether it fits.
     ///
     /// `source` is always an output and `target` an input. All other rules
     /// belong to the application, including matching types, one wire per
@@ -49,7 +49,23 @@ pub trait Diagram {
         source: PortRefOf<'_, Self>,
         target: PortRefOf<'_, Self>,
         replaced: Option<&Self::WireId>,
-    ) -> bool;
+    ) -> CanConnect;
+
+    /// Returns why a wire is a [mismatch](CanConnect::Mismatch), as a text for the user;
+    /// `None` shows nothing.
+    ///
+    /// The arguments are those of [`can_connect`](Diagram::can_connect). The widget asks
+    /// only for the port that has caught the end of a drawn wire, and shows the text
+    /// beside the pointer.
+    fn mismatch_reason(
+        &self,
+        source: PortRefOf<'_, Self>,
+        target: PortRefOf<'_, Self>,
+        replaced: Option<&Self::WireId>,
+    ) -> Option<Cow<'_, str>> {
+        let _ = (source, target, replaced);
+        None
+    }
 
     /// Returns the smallest size that the user can give a block; `None` for a
     /// block with a fixed size.
@@ -59,6 +75,28 @@ pub trait Diagram {
     fn min_size(&self, block: &BlockOf<'_, Self>) -> Option<Vec2> {
         let _ = block;
         Some(DEFAULT_MIN_SIZE)
+    }
+}
+
+/// Answer of [`Diagram::can_connect`].
+///
+/// An application without mismatches can return a `bool` through [`From`]: `true` is
+/// [`Yes`](CanConnect::Yes) and `false` is [`No`](CanConnect::No).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CanConnect {
+    /// The wire is allowed.
+    Yes,
+    /// The wire is allowed, and gives an error in the application, for example because
+    /// the types differ. The user can draw it, and the widget marks it with the error
+    /// colour meanwhile.
+    Mismatch,
+    /// The wire is refused.
+    No,
+}
+
+impl From<bool> for CanConnect {
+    fn from(is_allowed: bool) -> Self {
+        if is_allowed { Self::Yes } else { Self::No }
     }
 }
 

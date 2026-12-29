@@ -6,8 +6,8 @@ use std::cell::RefCell;
 
 use egui_flowgraph::egui::{Sense, Shape, Theme, Ui, vec2};
 use egui_flowgraph::geom::{
-    Block, BlockOf, Diagram, Direction, Endpoint, Orientation, Point, Port, PortNames, PortRefOf,
-    Rect, Route, Side, TextDirection, TextPlace, Vec2, Wire, WireOf,
+    Block, BlockOf, CanConnect, Diagram, Direction, Endpoint, Orientation, Point, Port, PortNames,
+    PortRefOf, Rect, Route, Side, TextDirection, TextPlace, Vec2, Wire, WireOf,
 };
 use egui_flowgraph::{
     Appearance, BlockPainter, DefaultAppearance, Flowgraph, FlowgraphState, View, ViewPanel,
@@ -69,8 +69,8 @@ impl Diagram for Ports {
         _: PortRefOf<'_, Self>,
         _: PortRefOf<'_, Self>,
         _: Option<&usize>,
-    ) -> bool {
-        true
+    ) -> CanConnect {
+        CanConnect::Yes
     }
 }
 

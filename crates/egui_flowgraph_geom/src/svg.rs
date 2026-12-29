@@ -573,7 +573,7 @@ fn number(value: impl Into<f64>) -> String {
 mod tests {
     use super::*;
     use crate::testing::{Rng, TestDiagram};
-    use crate::{Orientation, Port, SimpleRouter};
+    use crate::{CanConnect, Orientation, Port, SimpleRouter};
 
     fn svg(diagram: &TestDiagram, style: &impl SvgStyle<TestDiagram>) -> String {
         render_svg(&Scene::new(diagram), &SimpleRouter::default(), style)
@@ -681,8 +681,8 @@ mod tests {
                 _: crate::PortRefOf<'_, Self>,
                 _: crate::PortRefOf<'_, Self>,
                 _: Option<&u8>,
-            ) -> bool {
-                false
+            ) -> CanConnect {
+                CanConnect::No
             }
         }
         Single(Port::input(0, name, offset, ()).on_side(side))

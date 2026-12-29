@@ -425,6 +425,7 @@ impl<D: Diagram> Interaction<'_, D> {
             snapping: (!keys.free).then_some(snapping),
             pointer: transform.to_canvas(position),
             inside: self.response.rect.contains(position),
+            hit_distance: hit_distance(&transform),
             catch_distance: canvas_distance(CATCH_DISTANCE, &transform),
         }
         .edit(gesture)
@@ -665,13 +666,9 @@ fn hit<D: Diagram>(
     let point = transform.to_canvas(position);
     let routes = &state.session.routes;
     let resizable = resizable_block(scene, &state.selection, transform);
-    let hit = hit_test(
-        scene,
-        routes,
-        point,
-        canvas_distance(HIT_DISTANCE * transform.mark_scale(), transform),
-        |id| resizable.is_some_and(|block| block.id == *id),
-    )?;
+    let hit = hit_test(scene, routes, point, hit_distance(transform), |id| {
+        resizable.is_some_and(|block| block.id == *id)
+    })?;
     // The selected wire shows its handles on trunks that it shares with others,
     // so it wins there.
     if let Hit::Wire { wire, .. } = &hit
@@ -696,6 +693,11 @@ fn nearest_segment<D: Diagram>(
 ) -> Option<(usize, f32)> {
     let index = scene.wires().iter().position(|wire| wire.id == *id)?;
     Some(routes.path(index)?.nearest_segment(point))
+}
+
+/// Returns the distance at which the pointer is on a port, a corner or a wire.
+fn hit_distance(transform: &Transform) -> f32 {
+    canvas_distance(HIT_DISTANCE * transform.mark_scale(), transform)
 }
 
 fn canvas_distance(points: f32, transform: &Transform) -> f32 {

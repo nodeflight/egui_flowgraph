@@ -47,7 +47,9 @@
 //! - [`render_svg`] exports the diagram, with an [`SvgStyle`] for symbols, wire
 //!   styles, wire decorations, an overlay such as a legend, and a background of
 //!   the application.
-//! - [`Diagram::can_connect`] decides which ports connect.
+//! - [`Diagram::can_connect`] decides which ports connect. With
+//!   [`CanConnect::Mismatch`], the user can draw a wire that gives an error in the
+//!   application.
 //!
 //! The feature `serde` implements `Serialize` and `Deserialize` for the types
 //! that an application stores with its model, such as [`Point`] and
@@ -112,8 +114,9 @@
 //!         source: PortRefOf<'_, Self>,
 //!         target: PortRefOf<'_, Self>,
 //!         _replaced: Option<&u32>,
-//!     ) -> bool {
-//!         source.port.port_type == target.port.port_type
+//!     ) -> CanConnect {
+//!         let is_allowed = source.port.port_type == target.port.port_type;
+//!         is_allowed.into()
 //!     }
 //! }
 //!
@@ -165,8 +168,8 @@ pub use junctions::{Junction, Stroke, Trunks};
 pub use labels::{WireLabel, WireLabels, place_wire_labels};
 pub use maze::MazeRouter;
 pub use model::{
-    Bends, Block, BlockOf, DEFAULT_MIN_SIZE, Diagram, Direction, Endpoint, EndpointOf, Port,
-    PortNames, PortRefOf, Route, Wire, WireOf, wires_between,
+    Bends, Block, BlockOf, CanConnect, DEFAULT_MIN_SIZE, Diagram, Direction, Endpoint, EndpointOf,
+    Port, PortNames, PortRefOf, Route, Wire, WireOf, wires_between,
 };
 pub use names::{PortName, TextAlign, TextDirection, TextPlace};
 pub use orientation::{Orientation, Side};

@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::{
-    Block, BlockOf, Diagram, Direction, Endpoint, EndpointOf, Point, Port, PortRefOf, Rect, Route,
-    Side, Vec2, WireOf,
+    Block, BlockOf, CanConnect, Diagram, Direction, Endpoint, EndpointOf, Point, Port, PortRefOf,
+    Rect, Route, Side, Vec2, WireOf,
 };
 
 /// Position of a port on the canvas.
@@ -86,6 +86,9 @@ pub struct Connection<B, P> {
     pub source: Endpoint<B, P>,
     /// Input port.
     pub target: Endpoint<B, P>,
+    /// Whether the ports fit; `false` for a
+    /// [mismatch](crate::CanConnect::Mismatch).
+    pub fits: bool,
 }
 
 /// Endpoint that names a block or port missing from the diagram.
@@ -288,12 +291,16 @@ impl<'a, D: Diagram> Scene<'a, D> {
                 return None;
             }
         };
-        self.diagram
-            .can_connect(source, target, replaced)
-            .then(|| Connection {
-                source: source.endpoint(),
-                target: target.endpoint(),
-            })
+        let fits = match self.diagram.can_connect(source, target, replaced) {
+            CanConnect::Yes => true,
+            CanConnect::Mismatch => false,
+            CanConnect::No => return None,
+        };
+        Some(Connection {
+            source: source.endpoint(),
+            target: target.endpoint(),
+            fits,
+        })
     }
 }
 
@@ -310,7 +317,8 @@ mod tests {
 
     type End = Endpoint<&'static str, &'static str>;
 
-    /// Blocks with one input and one output; allows one wire per input.
+    /// Blocks with one input and one output; allows one wire per input. A `Bool`
+    /// source does not fit a `Real` target, and the opposite is refused.
     struct Model {
         blocks: Vec<(&'static str, Signal)>,
         wires: Vec<(u32, End, End)>,
@@ -349,12 +357,16 @@ mod tests {
             source: PortRefOf<'_, Self>,
             target: PortRefOf<'_, Self>,
             replaced: Option<&u32>,
-        ) -> bool {
-            source.port.port_type == target.port.port_type
-                && !self
-                    .wires
-                    .iter()
-                    .any(|(id, _, end)| *end == target.endpoint() && Some(id) != replaced)
+        ) -> CanConnect {
+            let is_wired = self
+                .wires
+                .iter()
+                .any(|(id, _, end)| *end == target.endpoint() && Some(id) != replaced);
+            match (source.port.port_type, target.port.port_type) {
+                _ if is_wired => CanConnect::No,
+                (Signal::Bool, Signal::Real) => CanConnect::Mismatch,
+                (source, target) => (source == target).into(),
+            }
         }
     }
 
@@ -488,12 +500,26 @@ mod tests {
     }
 
     #[test]
+    fn connection_tells_whether_the_ports_fit() {
+        let model = model();
+        let scene = Scene::new(&model);
+        let fits = |source, target| {
+            let connection = scene.connection(&end(source, "out"), &end(target, "in"), None);
+            connection.map(|connection| connection.fits)
+        };
+        assert_eq!(fits("sum", "gain"), Some(true));
+        assert_eq!(fits("gate", "gain"), Some(false));
+        assert_eq!(fits("sum", "gate"), None);
+    }
+
+    #[test]
     fn connection_orders_ports_by_direction() {
         let model = model();
         let scene = Scene::new(&model);
         let expected = Some(Connection {
             source: end("sum", "out"),
             target: end("gain", "in"),
+            fits: true,
         });
         assert_eq!(
             scene.connection(&end("sum", "out"), &end("gain", "in"), None),

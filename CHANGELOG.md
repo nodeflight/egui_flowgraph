@@ -28,6 +28,9 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
   to find these wires.
 - Wires that fade over from their route during a drag to the settled one after it. The
   `animation_time` of the egui style sets the duration, and `0.0` switches the fade off.
+- Wires that are allowed but do not fit: `Diagram::can_connect` answers
+  `CanConnect::Mismatch`, and the widget shows the port and the drawn wire in the
+  error colour of the egui style. `Diagram::mismatch_reason` gives a text for the user.
 - Events for double-click and context menu.
 - Keyboard focus with `Flowgraph::focusable`, off by default. Tab goes through the
   blocks, arrow keys move them or the view, Shift+F10 asks for a context menu, and the

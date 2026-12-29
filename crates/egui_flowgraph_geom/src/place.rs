@@ -56,8 +56,8 @@ impl<D: Diagram> Scene<'_, D> {
     /// #         _: PortRefOf<'_, Self>,
     /// #         _: PortRefOf<'_, Self>,
     /// #         _: Option<&u8>,
-    /// #     ) -> bool {
-    /// #         false
+    /// #     ) -> CanConnect {
+    /// #         CanConnect::No
     /// #     }
     /// # }
     /// #

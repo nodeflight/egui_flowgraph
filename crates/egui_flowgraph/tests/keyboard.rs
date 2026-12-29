@@ -7,8 +7,8 @@ use egui_flowgraph::egui::{
     Ui, vec2,
 };
 use egui_flowgraph::geom::{
-    self, Block, BlockOf, Diagram, Endpoint, Hit, Orientation, Point, Port, PortRefOf, Rect, Route,
-    Wire, WireOf,
+    self, Block, BlockOf, CanConnect, Diagram, Endpoint, Hit, Orientation, Point, Port, PortRefOf,
+    Rect, Route, Wire, WireOf,
 };
 use egui_flowgraph::*;
 use egui_kittest::Harness;
@@ -53,8 +53,8 @@ impl Diagram for Model {
         _: PortRefOf<'_, Self>,
         _: PortRefOf<'_, Self>,
         _: Option<&usize>,
-    ) -> bool {
-        true
+    ) -> CanConnect {
+        CanConnect::Yes
     }
 }
 

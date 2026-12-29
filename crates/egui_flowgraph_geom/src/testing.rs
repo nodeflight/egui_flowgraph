@@ -2,8 +2,8 @@
 
 use crate::path::direction;
 use crate::{
-    Anchor, Block, BlockOf, Diagram, Endpoint, Orientation, Path, Point, Port, PortRefOf, Rect,
-    Route, Side, Vec2, Wire, WireOf,
+    Anchor, Block, BlockOf, CanConnect, Diagram, Endpoint, Orientation, Path, Point, Port,
+    PortRefOf, Rect, Route, Side, Vec2, Wire, WireOf,
 };
 
 /// Deterministic xorshift generator.
@@ -188,7 +188,12 @@ impl Diagram for TestDiagram {
         })
     }
 
-    fn can_connect(&self, _: PortRefOf<'_, Self>, _: PortRefOf<'_, Self>, _: Option<&u32>) -> bool {
-        true
+    fn can_connect(
+        &self,
+        _: PortRefOf<'_, Self>,
+        _: PortRefOf<'_, Self>,
+        _: Option<&u32>,
+    ) -> CanConnect {
+        CanConnect::Yes
     }
 }

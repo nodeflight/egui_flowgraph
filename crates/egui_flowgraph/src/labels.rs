@@ -114,7 +114,8 @@ mod tests {
 
     use super::*;
     use crate::geom::{
-        Block, BlockOf, Endpoint, Orientation, Port, PortRefOf, Route, Vec2, Wire, WireOf,
+        Block, BlockOf, CanConnect, Endpoint, Orientation, Port, PortRefOf, Route, Vec2, Wire,
+        WireOf,
     };
     use crate::{Flowgraph, FlowgraphState, View, Viewport};
 
@@ -153,8 +154,8 @@ mod tests {
             _: PortRefOf<'_, Self>,
             _: PortRefOf<'_, Self>,
             _: Option<&u8>,
-        ) -> bool {
-            true
+        ) -> CanConnect {
+            CanConnect::Yes
         }
     }
 

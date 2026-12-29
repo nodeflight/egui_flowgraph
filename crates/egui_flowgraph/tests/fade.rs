@@ -6,8 +6,8 @@ use std::cell::RefCell;
 
 use egui_flowgraph::egui::{Color32, PointerButton, Pos2, Shape, Ui, pos2, vec2};
 use egui_flowgraph::geom::{
-    Block, BlockOf, Diagram, Endpoint, Orientation, Path, Point, Port, PortRefOf, Rect, Route,
-    RouteRequest, Router, Vec2, Wire, WireOf,
+    Block, BlockOf, CanConnect, Diagram, Endpoint, Orientation, Path, Point, Port, PortRefOf, Rect,
+    Route, RouteRequest, Router, Vec2, Wire, WireOf,
 };
 use egui_flowgraph::*;
 use egui_kittest::Harness;
@@ -94,8 +94,13 @@ impl Diagram for Model {
         })
     }
 
-    fn can_connect(&self, _: PortRefOf<'_, Self>, _: PortRefOf<'_, Self>, _: Option<&u8>) -> bool {
-        true
+    fn can_connect(
+        &self,
+        _: PortRefOf<'_, Self>,
+        _: PortRefOf<'_, Self>,
+        _: Option<&u8>,
+    ) -> CanConnect {
+        CanConnect::Yes
     }
 }
 

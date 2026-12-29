@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use egui_flowgraph::egui::{self, Event, Modifiers, PointerButton, Pos2, RawInput, pos2, vec2};
 use egui_flowgraph::geom::{
-    Block, BlockOf, Diagram, Endpoint, Orientation, Point, Port, PortRefOf, Rect, Route, Vec2,
-    Wire, WireOf,
+    Block, BlockOf, CanConnect, Diagram, Endpoint, Orientation, Point, Port, PortRefOf, Rect,
+    Route, Vec2, Wire, WireOf,
 };
 use egui_flowgraph::{Flowgraph, FlowgraphState, Selection, View, Viewport};
 
@@ -56,8 +56,8 @@ impl Diagram for Model {
         _: PortRefOf<'_, Self>,
         _: PortRefOf<'_, Self>,
         _: Option<&usize>,
-    ) -> bool {
-        true
+    ) -> CanConnect {
+        CanConnect::Yes
     }
 }
 

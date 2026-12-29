@@ -64,8 +64,8 @@ impl Diagram for Pair {
         _source: PortRefOf<'_, Self>,
         _target: PortRefOf<'_, Self>,
         _replaced: Option<&u8>,
-    ) -> bool {
-        false
+    ) -> CanConnect {
+        CanConnect::No
     }
 }
 

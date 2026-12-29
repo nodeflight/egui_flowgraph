@@ -3,7 +3,8 @@
 //! The event of a drag also makes its preview, so the diagram looks the same
 //! before and after the application applies the event.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::HashMap;
 
 use egui::CursorIcon;
 
@@ -30,6 +31,8 @@ pub(crate) struct EditContext<'a, D: Diagram> {
     pub(crate) pointer: Point,
     /// The pointer is over the widget.
     pub(crate) inside: bool,
+    /// Largest distance at which the pointer is on a port.
+    pub(crate) hit_distance: f32,
     /// Largest distance at which a port catches the end of a wire.
     pub(crate) catch_distance: f32,
 }
@@ -54,8 +57,8 @@ pub(crate) enum Overlay<D: Diagram> {
 pub(crate) struct Wiring<D: Diagram> {
     /// Port at the end that stays.
     pub(crate) fixed: EndpointOf<D>,
-    /// Ports that the loose end can connect to.
-    pub(crate) allowed: HashSet<EndpointOf<D>>,
+    /// Ports that the loose end can connect to, each with whether it fits.
+    pub(crate) allowed: HashMap<EndpointOf<D>, bool>,
     pub(crate) end: LooseEnd<D>,
 }
 
@@ -72,6 +75,8 @@ pub(crate) enum LooseEnd<D: Diagram> {
         /// Existing wire that `path` replaces.
         wire: Option<D::WireId>,
         path: Option<Path>,
+        /// Text of the application about a port that does not fit.
+        mismatch_reason: Option<String>,
     },
     /// Follows the pointer.
     Free {
@@ -224,14 +229,27 @@ impl<'a, D: Diagram> EditContext<'a, D> {
             .blocks()
             .iter()
             .flat_map(|block| block.ports.iter().map(move |port| (block, port)));
-        let allowed: HashSet<EndpointOf<D>> = ports
+        let allowed: HashMap<EndpointOf<D>, bool> = ports
             .map(|(block, port)| PortRefOf::<D> { block, port }.endpoint())
-            .filter(|port| is_origin(port) || connection(port).is_some())
+            .filter_map(|port| {
+                let fits = connection(&port).map(|connection| connection.fits);
+                let fits = fits.or_else(|| is_origin(&port).then_some(true))?;
+                Some((port, fits))
+            })
             .collect();
-        let caught = nearest_port(scene, self.pointer, self.catch_distance, |port| {
-            allowed.contains(&port.endpoint())
-        })
-        .filter(|_| self.inside);
+        let nearest = |distance: f32, accept: fn(bool) -> bool| {
+            nearest_port(scene, self.pointer, distance, |port| {
+                allowed
+                    .get(&port.endpoint())
+                    .is_some_and(|&fits| accept(fits))
+            })
+        };
+        // A port that fits wins over a nearer one that does not, unless the pointer is
+        // on that one. The distance for this exceeds the other one in a large zoom.
+        let caught = nearest(self.hit_distance.min(self.catch_distance), |_| true)
+            .or_else(|| nearest(self.catch_distance, |fits| fits))
+            .or_else(|| nearest(self.catch_distance, |_| true))
+            .filter(|_| self.inside);
 
         let route = |end: Anchor| {
             let (source, target) = match fixed_port.port.direction {
@@ -251,8 +269,16 @@ impl<'a, D: Diagram> EditContext<'a, D> {
             }
             (Some(port), _) => {
                 let anchor = port.anchor();
+                let (source, target) = match fixed_port.port.direction {
+                    Direction::Output => (fixed_port, port),
+                    Direction::Input => (port, fixed_port),
+                };
                 let port = port.endpoint();
-                let event = connection(&port).map(|Connection { source, target }| match wire {
+                let mismatch_reason = (allowed.get(&port) == Some(&false))
+                    .then(|| scene.diagram().mismatch_reason(source, target, wire))
+                    .flatten()
+                    .map(Cow::into_owned);
+                let event = connection(&port).map(|Connection { source, target, .. }| match wire {
                     None => Event::Connect { source, target },
                     Some(wire) => Event::Reconnect {
                         wire: wire.clone(),
@@ -264,6 +290,7 @@ impl<'a, D: Diagram> EditContext<'a, D> {
                     port,
                     wire: wire.cloned(),
                     path: route(anchor),
+                    mismatch_reason,
                 };
                 (event, end, CursorIcon::Grabbing)
             }

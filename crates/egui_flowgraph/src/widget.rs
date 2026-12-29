@@ -3,10 +3,11 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use egui::accesskit::Action;
-use egui::{AsIdSalt, IdSalt, Response, Role, Sense, Ui, UiBuilder, WidgetInfo, vec2};
+use egui::{AsIdSalt, IdSalt, Response, Role, Sense, Tooltip, Ui, UiBuilder, WidgetInfo, vec2};
 
+use crate::appearance::accent;
 use crate::controls::{place_panel, pointer_on_panel, show_panel};
-use crate::edit::{Edit, Overlay};
+use crate::edit::{Edit, LooseEnd, Overlay};
 use crate::fade::Fade;
 use crate::geom::{BlockOf, Corner, DEFAULT_STUB, Diagram, Hit, MazeRouter, Router, Scene, bounds};
 use crate::interact::{Interaction, Outcome, cursor, hovered, resizable_block, select_block};
@@ -357,7 +358,19 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
                 paint.labels(&labels.placed, wiring.is_some(), wire_state);
             }
             match edit.as_ref().map(|edit| &edit.overlay) {
-                Some(Overlay::Wiring(wiring)) => paint.wiring(wiring, rewired.as_ref()),
+                Some(Overlay::Wiring(wiring)) => {
+                    paint.wiring(wiring, rewired.as_ref());
+                    if let LooseEnd::Caught {
+                        mismatch_reason: Some(text),
+                        ..
+                    } = &wiring.end
+                    {
+                        // The tooltips of a widget stay hidden while a button is down.
+                        Tooltip::for_widget(&response)
+                            .at_pointer()
+                            .show(|ui| ui.label(text));
+                    }
+                }
                 overlay => {
                     if let Some(Overlay::Guides(guides)) = overlay {
                         paint.guides(guides);
@@ -371,7 +384,7 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
                 }
             }
             if let Some(Hit::Port(port)) = &hovered {
-                paint.port_ring(port);
+                paint.port_ring(port, accent(ui.visuals()));
             }
             // The cached labels are up to date if they are shown.
             let labels = has_labels.then_some(&state.session.labels);

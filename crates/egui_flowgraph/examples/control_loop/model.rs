@@ -107,10 +107,12 @@ impl Diagram for ControlLoop {
         source: PortRefOf<'_, Self>,
         target: PortRefOf<'_, Self>,
         replaced: Option<&WireId>,
-    ) -> bool {
+    ) -> CanConnect {
         let end = target.endpoint();
         let mut others = self.links.iter().filter(|link| Some(&link.id) != replaced);
-        source.port.port_type == target.port.port_type && !others.any(|link| link.to == end)
+        let is_allowed =
+            source.port.port_type == target.port.port_type && !others.any(|link| link.to == end);
+        is_allowed.into()
     }
 
     /// The circle of a sum has a fixed size.

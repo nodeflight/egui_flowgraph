@@ -89,11 +89,12 @@
 //!         source: PortRefOf<'_, Self>,
 //!         target: PortRefOf<'_, Self>,
 //!         replaced: Option<&u32>,
-//!     ) -> bool {
+//!     ) -> CanConnect {
 //!         let end = target.endpoint();
 //!         let mut others = self.links.iter().filter(|(id, _)| Some(*id) != replaced);
-//!         source.port.port_type == target.port.port_type
-//!             && !others.any(|(_, link)| link.target == end)
+//!         let is_allowed = source.port.port_type == target.port.port_type
+//!             && !others.any(|(_, link)| link.target == end);
+//!         is_allowed.into()
 //!     }
 //! }
 //!
@@ -267,6 +268,12 @@
 //! - A wire connects only as [`Diagram::can_connect`](geom::Diagram::can_connect)
 //!   allows. During the drag, the allowed ports are marked, and the blocks
 //!   without one are dimmed.
+//! - [`CanConnect::Mismatch`](geom::CanConnect::Mismatch) allows a wire that gives an
+//!   error in the application. Its port, and the wire that ends there, have the colour
+//!   `error_fg_color` of the egui style during the drag.
+//!   [`Diagram::mismatch_reason`](geom::Diagram::mismatch_reason) gives a text beside
+//!   the pointer. A port that fits catches the wire first, unless the pointer is on
+//!   the other one.
 //! - [`Diagram::min_size`](geom::Diagram::min_size) limits the size of a block or
 //!   fixes it.
 //! - A drag at the border of the widget moves the canvas.

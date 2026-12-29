@@ -96,8 +96,9 @@ impl Diagram for Model {
         _source: PortRefOf<'_, Self>,
         target: PortRefOf<'_, Self>,
         _replaced: Option<&Self::WireId>,
-    ) -> bool {
-        self.links.iter().all(|&(_, to)| to != target.block.id)
+    ) -> CanConnect {
+        let is_allowed = self.links.iter().all(|&(_, to)| to != target.block.id);
+        is_allowed.into()
     }
 
     /// Gives all blocks a fixed size.

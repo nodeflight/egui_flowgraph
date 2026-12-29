@@ -162,7 +162,8 @@ pub enum Event<B, P, W> {
         position: Point,
     },
     /// The user drew a new wire, which
-    /// [`Diagram::can_connect`] allows.
+    /// [`Diagram::can_connect`] allows, also as a
+    /// [mismatch](crate::geom::CanConnect::Mismatch).
     Connect {
         /// Output port.
         source: Endpoint<B, P>,
@@ -170,7 +171,8 @@ pub enum Event<B, P, W> {
         target: Endpoint<B, P>,
     },
     /// The user moved one end of a wire to another port, which
-    /// [`Diagram::can_connect`] allows.
+    /// [`Diagram::can_connect`] allows, also as a
+    /// [mismatch](crate::geom::CanConnect::Mismatch).
     ///
     /// The preview shows an automatic route, so the application also removes the
     /// bends of the wire.
