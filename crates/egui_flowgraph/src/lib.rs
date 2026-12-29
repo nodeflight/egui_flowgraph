@@ -253,8 +253,9 @@
 //! | Ctrl + D | Duplicates the selected blocks and the wires between them |
 //! | Alt during a drag | Switches snapping off |
 //! | Escape during a drag | Cancels the drag |
-//! | Middle drag, Space + drag, scroll | Moves the canvas |
-//! | Ctrl + scroll, pinch | Zooms about the pointer |
+//! | Middle drag, Space + drag, two fingers on a touchpad | Moves the canvas |
+//! | Mouse wheel, Ctrl + scroll, pinch | Zooms about the pointer |
+//! | Shift + mouse wheel | Moves the canvas sideways |
 //!
 //! [Keyboard focus](#keyboard-focus) lists the keys of a widget that takes the
 //! focus.
@@ -269,6 +270,9 @@
 //! - [`Diagram::min_size`](geom::Diagram::min_size) limits the size of a block or
 //!   fixes it.
 //! - A drag at the border of the widget moves the canvas.
+//! - On X11, on Windows and in a browser, egui does not tell a touchpad from a mouse
+//!   wheel. Two fingers zoom there when they move up or down, and move the canvas when
+//!   they move sideways.
 //! - Keys act on the widget under the pointer, also while the pointer is on its
 //!   panel with the view controls. They have no effect while another widget has
 //!   the keyboard focus, such as a text field, or a button of the panel after the

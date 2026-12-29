@@ -1,6 +1,9 @@
 //! Pointer and keyboard input: pan, zoom, click, drag and keys.
 
-use egui::{CursorIcon, EventFilter, FocusDirection, Key, PointerButton, Pos2, Response, Ui, Vec2};
+use egui::{
+    CursorIcon, EventFilter, FocusDirection, Key, MouseWheelSource, MouseWheelUnit, PointerButton,
+    Pos2, Response, Ui, Vec2,
+};
 
 use crate::edit::{Edit, EditContext, corner_cursor, segment_cursor, selected_bounds};
 use crate::geom::{
@@ -10,7 +13,7 @@ use crate::geom::{
 use crate::keyboard::{
     Focus, Press, Steps, in_order, is_arrow_down, take_arrows, take_escape, take_menu_key,
 };
-use crate::state::{Drag, Gesture, Item, MarqueeMode, Selection, TabFrom, WireEnd};
+use crate::state::{Drag, Gesture, Item, MarqueeMode, ScrollDevice, Selection, TabFrom, WireEnd};
 use crate::{Action, Event, EventOf, FlowgraphState, Transform, View};
 
 /// Pointer distance at which ports, corners and wires are hit, in screen
@@ -98,6 +101,28 @@ impl Keys {
     }
 }
 
+/// Returns the device of the latest scroll event in this frame; `None` without one.
+///
+/// winit reports a wheel in lines. It reports a touchpad in points on Wayland and
+/// macOS, but in lines on X11 and Windows, where the touchpad counts as a wheel. In a
+/// browser, both can come in points and count as a wheel as well.
+fn scroll_device(ui: &Ui) -> Option<ScrollDevice> {
+    ui.input(|i| {
+        i.events.iter().rev().find_map(|event| match event {
+            egui::Event::MouseWheel { unit, source, .. } => Some(match (source, unit) {
+                (MouseWheelSource::Wheel, _) | (_, MouseWheelUnit::Line | MouseWheelUnit::Page) => {
+                    ScrollDevice::Wheel
+                }
+                (MouseWheelSource::Unknown, _) if cfg!(target_arch = "wasm32") => {
+                    ScrollDevice::Wheel
+                }
+                _ => ScrollDevice::Touchpad,
+            }),
+            _ => None,
+        })
+    })
+}
+
 impl<D: Diagram> Interaction<'_, D> {
     /// Handles the input of the frame.
     pub(crate) fn run(mut self) -> Outcome<D> {
@@ -109,6 +134,9 @@ impl<D: Diagram> Interaction<'_, D> {
             edit: None,
             reveal: None,
         };
+        if let Some(device) = scroll_device(self.ui) {
+            self.state.session.scrolled_by = device;
+        }
         if self.response.hovered() {
             self.scroll_and_zoom();
         }
@@ -284,10 +312,17 @@ impl<D: Diagram> Interaction<'_, D> {
     fn scroll_and_zoom(&mut self) {
         // The scroll distance is taken out of the input, so that a scroll area
         // around the widget stays in place.
-        let (zoom, scroll, pointer) = self.ui.input_mut(|i| {
+        let (mut zoom, mut scroll, pointer) = self.ui.input_mut(|i| {
             let scroll = std::mem::take(&mut i.smooth_scroll_delta);
             (i.zoom_delta(), scroll, i.pointer.hover_pos())
         });
+        if self.state.session.scrolled_by == ScrollDevice::Wheel {
+            // The step that egui takes with Ctrl. With Shift, egui turns the wheel into
+            // a horizontal scroll, which moves the view.
+            let speed = self.ui.options(|o| o.input_options.scroll_zoom_speed);
+            zoom *= (speed * scroll.y).exp();
+            scroll.y = 0.0;
+        }
         *self.view = self.view.panned(scroll);
         if zoom != 1.0
             && let Some(pointer) = pointer

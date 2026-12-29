@@ -13,7 +13,7 @@ use egui_flowgraph::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
-use common::row::{Pane, Row, abc, assert_near, harness, wheel};
+use common::row::{Pane, Row, abc, assert_near, harness, touchpad, wheel};
 use common::{begin_drag, button, click, double_click, drag};
 
 #[test]
@@ -153,9 +153,62 @@ fn scrolling_pans() {
     let before = h.state().screen(0.0, 0.0);
     h.hover_at(before);
     h.run();
-    wheel(&mut h, vec2(12.0, -40.0), Modifiers::NONE);
+    touchpad(&mut h, vec2(12.0, -40.0), Modifiers::NONE);
     assert_near(h.state().screen(0.0, 0.0), before + vec2(12.0, -40.0));
     assert_eq!(h.state().view().zoom(), 1.0);
+}
+
+#[test]
+fn wheel_zooms_by_the_same_step_with_and_without_ctrl() {
+    let turned = |notches: f32, modifiers: Modifiers| {
+        let mut h = abc();
+        let pointer = h.state().screen(270.0, 35.0);
+        h.hover_at(pointer);
+        h.run();
+        wheel(&mut h, vec2(0.0, notches), modifiers);
+        assert_near(h.state().screen(270.0, 35.0), pointer);
+        h.state().view().zoom()
+    };
+    for notches in [1.0, -1.0, 3.0, 0.125] {
+        let zoom = turned(notches, Modifiers::NONE);
+        assert_eq!(zoom > 1.0, notches > 0.0, "{zoom}");
+        let with_ctrl = turned(notches, Modifiers::COMMAND);
+        assert!((zoom - with_ctrl).abs() < 1e-4, "{zoom} {with_ctrl}");
+    }
+}
+
+#[test]
+fn wheel_and_touchpad_take_turns() {
+    let mut h = abc();
+    let pointer = h.state().screen(0.0, 0.0);
+    h.hover_at(pointer);
+    h.run();
+    wheel(&mut h, vec2(0.0, 1.0), Modifiers::NONE);
+    let zoom = h.state().view().zoom();
+    assert!(zoom > 1.0);
+    touchpad(&mut h, vec2(5.0, -30.0), Modifiers::NONE);
+    assert_eq!(h.state().view().zoom(), zoom);
+    assert_near(h.state().screen(0.0, 0.0), pointer + vec2(5.0, -30.0));
+    wheel(&mut h, vec2(0.0, 1.0), Modifiers::NONE);
+    assert!(h.state().view().zoom() > zoom);
+}
+
+#[test]
+fn sideways_wheel_pans() {
+    for (delta, modifiers) in [
+        (vec2(0.0, 1.0), Modifiers::SHIFT),
+        (vec2(1.0, 0.0), Modifiers::NONE),
+    ] {
+        let mut h = abc();
+        let before = h.state().screen(0.0, 0.0);
+        h.hover_at(before);
+        h.run();
+        wheel(&mut h, delta, modifiers);
+        let after = h.state().screen(0.0, 0.0);
+        assert!(after.x > before.x + 1.0, "{after}");
+        assert_eq!(after.y, before.y);
+        assert_eq!(h.state().view().zoom(), 1.0);
+    }
 }
 
 #[test]
@@ -164,7 +217,7 @@ fn zoom_keeps_the_point_under_the_pointer() {
     let pointer = h.state().screen(270.0, 35.0);
     h.hover_at(pointer);
     h.run();
-    wheel(&mut h, vec2(0.0, 60.0), Modifiers::COMMAND);
+    touchpad(&mut h, vec2(0.0, 60.0), Modifiers::COMMAND);
     let zoom = h.state().view().zoom();
     assert!(zoom > 1.1, "{zoom}");
     assert_near(h.state().screen(270.0, 35.0), pointer);
@@ -189,7 +242,7 @@ fn pointer_outside_changes_nothing() {
     let before = h.state().view();
     h.hover_at(Pos2::new(500.0, 100.0));
     h.run();
-    wheel(&mut h, vec2(0.0, 50.0), Modifiers::NONE);
+    touchpad(&mut h, vec2(0.0, 50.0), Modifiers::NONE);
     h.event(Input::Zoom(2.0));
     h.run();
     assert_eq!(h.state().view(), before);
@@ -325,9 +378,12 @@ fn scroll_area_around_the_widget_stays() {
     let before = h.state().0.screen(0.0, 0.0);
     h.hover_at(before);
     h.run();
-    wheel(&mut h, vec2(0.0, -50.0), Modifiers::NONE);
+    touchpad(&mut h, vec2(0.0, -50.0), Modifiers::NONE);
     assert_eq!(h.state().1, 0.0);
     assert_near(h.state().0.screen(0.0, 0.0), before + vec2(0.0, -50.0));
+    wheel(&mut h, vec2(0.0, -1.0), Modifiers::NONE);
+    assert_eq!(h.state().1, 0.0);
+    assert!(h.state().0.view().zoom() < 1.0);
 }
 
 #[test]

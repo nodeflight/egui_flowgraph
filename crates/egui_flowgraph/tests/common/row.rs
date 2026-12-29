@@ -127,10 +127,20 @@ pub fn abc() -> Harness<'static, Pane> {
     harness(&["A", "B", "C"])
 }
 
+/// Scrolls by points, as a touchpad on Wayland.
+pub fn touchpad<S>(h: &mut Harness<'_, S>, delta: Vec2, modifiers: Modifiers) {
+    scroll(h, MouseWheelUnit::Point, delta, modifiers);
+}
+
+/// Turns a mouse wheel by notches.
 pub fn wheel<S>(h: &mut Harness<'_, S>, delta: Vec2, modifiers: Modifiers) {
+    scroll(h, MouseWheelUnit::Line, delta, modifiers);
+}
+
+fn scroll<S>(h: &mut Harness<'_, S>, unit: MouseWheelUnit, delta: Vec2, modifiers: Modifiers) {
     h.event_modifiers(
         Input::MouseWheel {
-            unit: MouseWheelUnit::Point,
+            unit,
             delta,
             phase: TouchPhase::Move,
             source: MouseWheelSource::Unknown,

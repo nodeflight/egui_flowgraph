@@ -12,7 +12,7 @@ use egui_flowgraph::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
-use common::row::{Pane, Row, abc, assert_near, wheel};
+use common::row::{Pane, Row, abc, assert_near, touchpad, wheel};
 use common::{begin_drag, button, click, double_click, drag};
 
 /// Shows the blocks A, B and C with the settings of the test.
@@ -140,8 +140,9 @@ fn panel_keeps_the_pointer_from_the_canvas() {
     for at in [gap, on_button] {
         h.hover_at(at);
         h.run();
-        wheel(&mut h, vec2(10.0, 40.0), Modifiers::NONE);
-        wheel(&mut h, vec2(0.0, 40.0), Modifiers::COMMAND);
+        touchpad(&mut h, vec2(10.0, 40.0), Modifiers::NONE);
+        touchpad(&mut h, vec2(0.0, 40.0), Modifiers::COMMAND);
+        wheel(&mut h, vec2(0.0, 1.0), Modifiers::NONE);
         h.event(Input::Zoom(1.5));
         h.run();
     }
@@ -626,7 +627,7 @@ fn scroll_area_stays_while_the_pointer_is_on_the_panel() {
     let at = center(&h, "Fit");
     h.hover_at(at);
     h.run();
-    wheel(&mut h, vec2(0.0, -50.0), Modifiers::NONE);
+    touchpad(&mut h, vec2(0.0, -50.0), Modifiers::NONE);
     assert_eq!(h.state().1, 0.0);
 }
 

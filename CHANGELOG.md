@@ -15,6 +15,8 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
 
 - Widget `Flowgraph` with pan, zoom, selection and marquee, which shows any
   diagram that implements `Diagram`.
+- Zoom with the mouse wheel. Two fingers on a touchpad move the view on Wayland and
+  macOS. Elsewhere egui does not tell them from a wheel, and they zoom.
 - Editing with a preview and one `Event` per action: move, resize, rotate, flip,
   delete, connect, reconnect, disconnect, and routes placed by the user. `Action`
   gives menus and toolbars the events of the keys.

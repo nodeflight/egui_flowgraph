@@ -57,6 +57,7 @@ pub(crate) struct Session<B, P, W> {
     pub(crate) drag: Option<Drag<B, P, W>>,
     pub(crate) fade: Fade<B, W>,
     pub(crate) tab_from: TabFrom,
+    pub(crate) scrolled_by: ScrollDevice,
 }
 
 impl<B, P, W> Default for Session<B, P, W> {
@@ -67,8 +68,20 @@ impl<B, P, W> Default for Session<B, P, W> {
             drag: None,
             fade: Fade::Idle,
             tab_from: TabFrom::default(),
+            scrolled_by: ScrollDevice::default(),
         }
     }
+}
+
+/// Device of the latest scroll event. egui spreads one notch of a wheel over several
+/// frames, and only the first of them has the event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ScrollDevice {
+    /// Has one axis, so it zooms.
+    #[default]
+    Wheel,
+    /// Has both axes, so it moves the view.
+    Touchpad,
 }
 
 /// Place from which the Tab key goes through the blocks.
@@ -337,6 +350,7 @@ mod tests {
                 }),
                 fade: Fade::Idle,
                 tab_from: TabFrom::Start,
+                scrolled_by: ScrollDevice::Touchpad,
             },
         };
         let text = serde_json::to_string(&state).unwrap();
