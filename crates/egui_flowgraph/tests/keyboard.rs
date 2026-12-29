@@ -389,6 +389,36 @@ fn press_on_the_canvas_takes_the_focus() {
 }
 
 #[test]
+fn tap_within_one_frame_takes_the_focus() {
+    for which in [
+        PointerButton::Primary,
+        PointerButton::Middle,
+        PointerButton::Secondary,
+    ] {
+        let mut h = harness(App::row());
+        let tap = |h: &mut Window, pos: Pos2| {
+            h.hover_at(pos);
+            h.run();
+            // `Harness::event` gives every event a frame of its own.
+            let tap = [true, false].map(|pressed| Input::PointerButton {
+                pos,
+                button: which,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            h.input_mut().events.extend(tap);
+            h.run();
+        };
+        let beside = h.get_by_label("Before").rect().center();
+        tap(&mut h, beside);
+        assert!(!h.state().has_focus, "{which:?}");
+        let on_b = h.state().screen(150.0, 20.0);
+        tap(&mut h, on_b);
+        assert!(h.state().has_focus, "{which:?}");
+    }
+}
+
+#[test]
 fn view_follows_the_selected_block() {
     let far = Point::new(3000.0, 1000.0);
     let mut h = focused(App::new(vec![("near", Point::default()), ("far", far)]));

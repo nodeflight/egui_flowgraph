@@ -156,8 +156,12 @@ impl<D: Diagram> Interaction<'_, D> {
         if !self.focusable {
             return;
         }
-        let pressed =
-            self.response.is_pointer_button_down_on() && self.ui.input(|i| i.pointer.any_pressed());
+        // A tap can press and release in one frame, and the button is up again then.
+        let held_or_clicked = self.response.is_pointer_button_down_on()
+            || self.response.clicked()
+            || self.response.secondary_clicked()
+            || self.response.middle_clicked();
+        let pressed = held_or_clicked && self.ui.input(|i| i.pointer.any_pressed());
         if pressed {
             self.response.request_focus();
         }
