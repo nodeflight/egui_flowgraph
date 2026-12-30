@@ -14,8 +14,8 @@ use crate::geom::{
 };
 use crate::labels::{LabelCache, Occupied, SMALL_TEXT};
 use crate::{
-    Appearance, BlockPainter, ItemState, LabelPainter, LabelPosition, Transform, WirePainter,
-    WireStyle,
+    Appearance, BlockPainter, ItemState, LabelPainter, LabelPosition, OpenPortStyle, Transform,
+    WirePainter, WireStyle,
 };
 
 /// Smallest distance between grid dots on the screen, in points.
@@ -24,6 +24,9 @@ const MIN_DOT_DISTANCE: f32 = 14.0;
 /// Shortest dash pattern on the screen, in points. Shorter ones look solid and
 /// take many shapes.
 const MIN_DASH_PATTERN: f32 = 1.5;
+
+/// Dots and gaps of the stub at a port without a wire, in canvas units.
+const STUB_DASH: [f32; 2] = [1.5, 3.0];
 
 /// Opacity of blocks and wires that a dragged wire cannot connect to.
 const DIMMED: f32 = 0.35;
@@ -261,13 +264,28 @@ impl<D: Diagram> Paint<'_, D> {
                 // The wire being drawn, or the ring of an allowed port, takes the
                 // place of the mark.
                 if !wiring.is_some_and(|wiring| wiring.replaces_mark(&port)) {
-                    let style = WireStyle::new(self.visuals);
-                    let stroke = style.stroke(&self.transform);
-                    let corners = port.mark(font_size * PORT_MARK_LENGTH);
-                    let corners = corners.map(|corner| self.transform.to_screen(corner));
-                    painter.add(Shape::line(corners.to_vec(), stroke));
+                    self.open_port(painter, &port, font_size * PORT_MARK_LENGTH);
                 }
             }
+        }
+    }
+
+    /// Paints the mark of a port without a wire, and the stub that leads to it.
+    fn open_port(&self, painter: &Painter, port: &PortRefOf<'_, D>, length: f32) {
+        let OpenPortStyle { color, stub } = self.appearance.open_port_style(port, self.visuals);
+        let style = WireStyle {
+            color,
+            dash: STUB_DASH.to_vec(),
+            ..WireStyle::new(self.visuals)
+        };
+        let corners = port.mark(length);
+        let corners = corners.map(|corner| self.transform.to_screen(corner));
+        painter.add(Shape::line(corners.to_vec(), style.stroke(&self.transform)));
+        if stub.is_finite() && stub > 0.0 {
+            let anchor = port.anchor();
+            let start = anchor.position + anchor.normal() * length;
+            let end = start + anchor.normal() * stub;
+            self.line(painter, &[start, end], &style, 0.0);
         }
     }
 

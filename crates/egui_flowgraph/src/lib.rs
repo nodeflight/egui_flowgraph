@@ -462,8 +462,9 @@
 //! # Appearance
 //!
 //! Colours follow the egui theme. An [`Appearance`] paints block bodies through a
-//! [`BlockPainter`], chooses the [`WireStyle`] of each wire, and paints on top of
-//! wires through a [`WirePainter`]. Every method has a default.
+//! [`BlockPainter`], chooses the [`WireStyle`] of each wire and the [`OpenPortStyle`] of
+//! each port without a wire, and paints on top of wires through a [`WirePainter`]. Every
+//! method has a default.
 //!
 //! ```
 //! use egui_flowgraph::geom::{Diagram, WireOf};
@@ -723,7 +724,7 @@ pub use egui_flowgraph_geom as geom;
 
 pub use appearance::{
     Appearance, BlockPainter, DefaultAppearance, ItemState, LabelPainter, LabelPosition,
-    WirePainter, WireStyle,
+    OpenPortStyle, WirePainter, WireStyle,
 };
 pub use controls::{ViewButton, ViewButtons, ViewControls, ViewItems, ViewPanel};
 pub use event::{Action, Event, EventOf};

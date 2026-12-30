@@ -4,19 +4,20 @@ mod common;
 
 use std::cell::RefCell;
 
-use egui_flowgraph::egui::{Sense, Shape, Theme, Ui, vec2};
+use egui_flowgraph::egui::epaint::ColorMode;
+use egui_flowgraph::egui::{Color32, PointerButton, Pos2, Sense, Shape, Theme, Ui, Visuals, vec2};
 use egui_flowgraph::geom::{
     Block, BlockOf, CanConnect, Diagram, Direction, Endpoint, Orientation, Point, Port, PortNames,
     PortRefOf, Rect, Route, Side, TextDirection, TextPlace, Vec2, Wire, WireOf,
 };
 use egui_flowgraph::{
-    Appearance, BlockPainter, DefaultAppearance, Flowgraph, FlowgraphState, View, ViewPanel,
-    Viewport, paint_blocks,
+    Appearance, BlockPainter, DefaultAppearance, Flowgraph, FlowgraphState, OpenPortStyle, View,
+    ViewPanel, Viewport, paint_blocks,
 };
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
-use common::snapshot;
+use common::{begin_drag, snapshot};
 
 type State = FlowgraphState<usize, usize, usize>;
 
@@ -312,6 +313,129 @@ fn blocks_look_the_same_without_the_widget() {
     let background = widget.remove(same.count());
     assert!(matches!(background, Shape::Rect(_)));
     assert!(widget == alone);
+}
+
+const MISSING: Color32 = Color32::from_rgb(200, 0, 100);
+
+const STUB: f32 = 30.0;
+
+/// Shows that every input needs a wire.
+struct NeedsInputs;
+
+impl Appearance<Ports> for NeedsInputs {
+    fn open_port_style(&self, port: &PortRefOf<'_, Ports>, visuals: &Visuals) -> OpenPortStyle {
+        match port.port.direction {
+            Direction::Input => OpenPortStyle {
+                color: MISSING,
+                stub: STUB,
+            },
+            Direction::Output => OpenPortStyle::new(visuals),
+        }
+    }
+}
+
+/// Returns the points of the lines in the colour `MISSING`: marks, which have three
+/// corners, and the dots of stubs.
+fn missing_lines(shapes: &[Shape]) -> (Vec<Vec<Pos2>>, Vec<[Pos2; 2]>) {
+    let (mut marks, mut dots) = (vec![], vec![]);
+    for shape in shapes {
+        match shape {
+            Shape::Path(path) if path.stroke.color == ColorMode::Solid(MISSING) => {
+                marks.push(path.points.clone());
+            }
+            Shape::LineSegment { points, stroke } if stroke.color == MISSING => dots.push(*points),
+            _ => {}
+        }
+    }
+    (marks, dots)
+}
+
+#[test]
+fn a_style_colours_the_mark_and_leads_a_stub_outwards() {
+    let scale = 0.8;
+    let all = shapes(|ui, ports, view| {
+        let mut state = State::default();
+        state.viewport = Viewport::View(view);
+        let widget = Flowgraph::new(ports, &mut state).appearance(&NeedsInputs);
+        widget.view_panel(ViewPanel::Hidden).show(ui);
+    });
+    let (marks, mut dots) = missing_lines(&all);
+    let blocks = ports().blocks;
+    let ports = blocks.iter().flat_map(|(_, _, _, ports)| ports);
+    let inputs = ports.filter(|port| port.direction == Direction::Input);
+    assert_eq!(marks.len(), inputs.count());
+    for mark in marks {
+        // The tip of an input is at the block, and the stub begins at the open side.
+        let [a, tip, b] = mark[..] else {
+            panic!("{mark:?}")
+        };
+        let start = a + (b - a) / 2.0;
+        let outwards = (start - tip).normalized();
+        let is_on_stub = |dot: &[Pos2; 2]| {
+            dot.iter().all(|&point| {
+                let along = (point - start).dot(outwards);
+                let across = (point - start).dot(outwards.rot90());
+                (-1.0..=STUB * scale + 1.0).contains(&along) && across.abs() < 1.0
+            })
+        };
+        let count = dots.len();
+        dots.retain(|dot| !is_on_stub(dot));
+        assert!(count - dots.len() >= 5, "{tip:?}");
+    }
+    assert!(dots.is_empty(), "{dots:?}");
+}
+
+#[test]
+fn a_length_that_is_no_length_gives_no_stub() {
+    struct Stub(f32);
+    impl Appearance<Ports> for Stub {
+        fn open_port_style(&self, _: &PortRefOf<'_, Ports>, _: &Visuals) -> OpenPortStyle {
+            OpenPortStyle {
+                color: MISSING,
+                stub: self.0,
+            }
+        }
+    }
+    for length in [0.0, -5.0, f32::NAN, f32::INFINITY] {
+        let all = shapes(|ui, ports, view| {
+            let transform = view.transform(ui.max_rect());
+            paint_blocks(ports, &Stub(length), ui.painter(), transform, ui.visuals());
+        });
+        let (marks, dots) = missing_lines(&all);
+        assert!(!marks.is_empty() && dots.is_empty(), "{length}");
+    }
+}
+
+#[test]
+fn rings_take_the_place_of_marks_and_stubs() {
+    let ports = Ports {
+        wires: vec![],
+        ..ports()
+    };
+    let mut harness = Harness::builder()
+        .with_size(vec2(860.0, 300.0))
+        .build_ui_state(
+            move |ui, state: &mut State| {
+                let widget = Flowgraph::new(&ports, state).appearance(&NeedsInputs);
+                widget.view_panel(ViewPanel::Hidden).show(ui);
+            },
+            State::default(),
+        );
+    harness.run();
+    let lines = |harness: &Harness<'_, State>| {
+        let shapes = harness.output().shapes.iter();
+        let shapes: Vec<_> = shapes.map(|clipped| clipped.shape.clone()).collect();
+        missing_lines(&shapes)
+    };
+    assert!(!lines(&harness).0.is_empty());
+    let output = harness.get_by_label("Right: out 1").rect().center();
+    begin_drag(
+        &mut harness,
+        PointerButton::Primary,
+        output,
+        vec2(0.0, 40.0),
+    );
+    assert_eq!(lines(&harness), (vec![], vec![]));
 }
 
 /// Records the places of the port names of all blocks in a frame.

@@ -8,7 +8,7 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Stroke, StrokeKind, Visuals, 
 
 use crate::Transform;
 use crate::geom::{
-    BlockOf, Diagram, PORT_MARK_LENGTH, Path, Point, PortName, Rect, Side, TextAlign,
+    BlockOf, Diagram, PORT_MARK_LENGTH, Path, Point, PortName, PortRefOf, Rect, Side, TextAlign,
     TextDirection, TextPlace, WireOf,
 };
 use crate::labels::Occupied;
@@ -78,6 +78,16 @@ pub trait Appearance<D: Diagram> {
     fn wire_style(&self, wire: &WireOf<'_, D>, visuals: &Visuals) -> WireStyle {
         let _ = wire;
         WireStyle::new(visuals)
+    }
+
+    /// Returns the style of the mark at a port without a wire, for example to show
+    /// that the port needs one.
+    ///
+    /// While the user draws a wire, the ring of an allowed port takes the place of the
+    /// mark.
+    fn open_port_style(&self, port: &PortRefOf<'_, D>, visuals: &Visuals) -> OpenPortStyle {
+        let _ = port;
+        OpenPortStyle::new(visuals)
     }
 
     /// Paints decorations of a wire, such as badges and markers, on top of all
@@ -199,6 +209,26 @@ impl WireStyle {
 
     pub(crate) fn stroke(&self, transform: &Transform) -> Stroke {
         line(self.width, self.color, transform)
+    }
+}
+
+/// Appearance of a port without a wire.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OpenPortStyle {
+    /// Colour of the mark and the stub.
+    pub color: Color32,
+    /// Length of a dotted line that leads outwards from the mark, in canvas units. A
+    /// value that is not positive and finite gives no line.
+    pub stub: f32,
+}
+
+impl OpenPortStyle {
+    /// Creates the default style: the colour of block outlines, without a stub.
+    pub fn new(visuals: &Visuals) -> Self {
+        Self {
+            color: ink(visuals),
+            stub: 0.0,
+        }
     }
 }
 
