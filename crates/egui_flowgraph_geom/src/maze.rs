@@ -484,7 +484,6 @@ struct Lines(Vec<f32>);
 enum Rank {
     /// Never left out.
     Fixed,
-    Turn,
     Block,
     Wire,
 }
@@ -1374,8 +1373,10 @@ impl Surroundings {
         let (source, target) = (search.source, search.target);
         add(source.end, Rank::Fixed);
         add(target.end, Rank::Fixed);
-        add(source.turn(), Rank::Turn);
-        add(target.turn(), Rank::Turn);
+        // Also in a large region, where close lines are left out: the wire would turn at the
+        // end of the straight piece, too close to the block.
+        add(source.turn(), Rank::Fixed);
+        add(target.turn(), Rank::Fixed);
         add(midpoint(source.end, target.end), Rank::Fixed);
         add(min, Rank::Block);
         add(max, Rank::Block);
@@ -1614,6 +1615,28 @@ mod tests {
         );
         let x = first.corners()[0].x;
         assert_eq!(second.corners(), points(&[(x, 10.0), (x, 110.0)]));
+    }
+
+    /// A long wire has fewer lines to choose from, but turns where a short one does.
+    #[test]
+    fn a_branch_of_a_long_wire_turns_a_stub_before_the_port() {
+        for x in [300.0, 860.0, 2000.0, 10_000.0] {
+            let blocks = [
+                rect(0.0, 0.0, 40.0, 20.0),
+                rect(x, 0.0, 120.0, 100.0),
+                rect(x, -200.0, 120.0, 100.0),
+            ];
+            let out = anchor(40.0, 10.0, Side::Right);
+            let first = route(out, anchor(x, 10.0, Side::Left), &blocks, &[]);
+            let second = route(
+                out,
+                anchor(x, -140.0, Side::Left),
+                &blocks,
+                std::slice::from_ref(&first),
+            );
+            let turn = x - DEFAULT_STUB;
+            assert_eq!(second.corners(), points(&[(turn, 10.0), (turn, -140.0)]));
+        }
     }
 
     #[test]
