@@ -9,8 +9,9 @@ use std::collections::HashMap;
 use egui::CursorIcon;
 
 use crate::geom::{
-    Anchor, Connection, Corner, Diagram, Direction, EndpointOf, Guide, Path, Point, PortRefOf,
-    Rect, Route, RouteChange, Router, Routes, Scene, Side, Snapping, Vec2, WireOf, nearest_port,
+    Anchor, Block, Connection, Corner, Diagram, Direction, EndpointOf, Guide, Path, Point,
+    PortRefOf, Rect, Route, RouteChange, Router, Routes, Scene, Side, Snapping, Vec2, WireOf,
+    nearest_port,
 };
 use crate::state::{Gesture, WireEnd};
 use crate::{Event, EventOf, Selection};
@@ -137,7 +138,7 @@ impl<'a, D: Diagram> EditContext<'a, D> {
                 });
                 snapping.point(port, offset, &ports.collect::<Vec<_>>())
             } else {
-                let start = selected_bounds(self.scene, self.selection)?;
+                let start = self.snapped_bounds()?;
                 let others: Vec<Rect> = others.map(|block| block.rect).collect();
                 snapping.moved(start, offset, &others)
             };
@@ -155,10 +156,20 @@ impl<'a, D: Diagram> EditContext<'a, D> {
     /// Returns the position of the snap port of the grabbed block.
     fn snap_port(&self, grabbed: Point) -> Option<Point> {
         let mut blocks = self.scene.blocks().iter().rev();
-        let block = blocks.find(|block| block.rect.contains(grabbed))?;
-        let id = block.snap_port.as_ref()?;
-        let port = block.ports.iter().find(|port| port.id == *id)?;
-        Some(block.anchor(port).position)
+        snap_port(blocks.find(|block| block.rect.contains(grabbed))?)
+    }
+
+    /// Returns the rectangle that snaps when the grabbed block has no snap port.
+    ///
+    /// The edges of a block with a snap port can be beside the grid while its port is on
+    /// it, so they would move the other blocks off the grid.
+    fn snapped_bounds(&self) -> Option<Rect> {
+        let blocks = self.scene.blocks().iter();
+        let selected = blocks.filter(|block| self.selection.contains_block(&block.id));
+        let snapped = selected.filter(|block| snap_port(block).is_none());
+        bounds(snapped.map(|block| block.rect))
+            // The application can move the grabbed block away from the pointer during the drag.
+            .or_else(|| selected_bounds(self.scene, self.selection))
     }
 
     fn resize(&self, grabbed: Point, id: &D::BlockId, corner: Corner) -> Option<Edit<D>> {
@@ -350,10 +361,19 @@ pub(crate) fn selected_bounds<D: Diagram>(
     selection: &Selection<D::BlockId, D::WireId>,
 ) -> Option<Rect> {
     let blocks = scene.blocks().iter();
-    blocks
-        .filter(|block| selection.contains_block(&block.id))
-        .map(|block| block.rect)
-        .reduce(|a, b| a.union(&b))
+    let selected = blocks.filter(|block| selection.contains_block(&block.id));
+    bounds(selected.map(|block| block.rect))
+}
+
+fn bounds(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
+    rects.reduce(|a, b| a.union(&b))
+}
+
+/// Returns the position of the snap port of a block; `None` also when the block lacks the port.
+fn snap_port<B, P: PartialEq, T>(block: &Block<'_, B, P, T>) -> Option<Point> {
+    let id = block.snap_port.as_ref()?;
+    let port = block.ports.iter().find(|port| port.id == *id)?;
+    Some(block.anchor(port).position)
 }
 
 /// Returns the event that moves the selected blocks; `None` without a movement.

@@ -668,16 +668,38 @@ fn a_flag_beside_the_grid_gets_on_it_when_it_moves_along_its_wire() {
 
 #[test]
 fn the_grabbed_block_decides_what_snaps() {
-    // The port of the flag goes from 133 to 140, and the top of `C`, which is that of
-    // both blocks, from 7 to 20.
-    for (grabbed, offset) in [((96.0, 133.0), 7.0), ((430.0, 20.0), 13.0)] {
+    // The port of the flag goes to (140, 140) on the grid. The left edge of `C` goes from 400
+    // to 430, the centre of `Fixed`, and its top from 7 to 20.
+    let flag = ((96.0, 133.0), (24.0, 7.0));
+    let block = ((430.0, 20.0), (30.0, 13.0));
+    for (grabbed, (x, y)) in [flag, block] {
         let mut h = with_flag(Orientation::Right, (116.0, 133.0));
         select(&mut h, &["C", "Flag"], &[]);
         h.state_mut().model.nodes[2].rect = rect(400.0, 7.0, 60.0, 40.0);
         h.run();
         drag_by(&mut h, grabbed, (24.0, 14.0));
-        let expected = moved(&["C", "Flag"], 24.0, offset, &[]);
+        let expected = moved(&["C", "Flag"], x, y, &[]);
         assert_eq!(h.state().events, [expected], "{grabbed:?}");
+    }
+}
+
+#[test]
+fn a_flag_at_the_edge_of_the_selection_leaves_the_blocks_on_the_grid() {
+    // The port of the flag is on the grid. Its left edge at 374, or its top edge at -26, is
+    // the edge of the selection.
+    for (orientation, port) in [
+        (Orientation::Down, (380.0, 60.0)),
+        (Orientation::Up, (380.0, 0.0)),
+        (Orientation::Right, (500.0, -20.0)),
+        (Orientation::Left, (460.0, -20.0)),
+    ] {
+        let mut h = with_flag(orientation, port);
+        select(&mut h, &["C", "Flag"], &[]);
+        h.state_mut().model.nodes[2].rect = rect(400.0, 0.0, 60.0, 40.0);
+        h.run();
+        drag_by(&mut h, (430.0, 20.0), (22.0, 98.0));
+        let expected = moved(&["C", "Flag"], 20.0, 100.0, &[]);
+        assert_eq!(h.state().events, [expected], "{orientation:?}");
     }
 }
 

@@ -287,7 +287,7 @@ impl<'a, B, P, T> Block<'a, B, P, T> {
     /// The port aligns with the ports of other blocks, and otherwise snaps to the grid,
     /// see [`Snapping::point`](crate::Snapping::point). The edges and the centre of the
     /// block do not align. When several blocks move, the block under the pointer decides
-    /// whether its port or the rectangle around all of them snaps.
+    /// what snaps: its port, or the rectangle around the moved blocks without a snap port.
     ///
     /// Without a snap port, or with the id of a port that the block lacks, the rectangle
     /// snaps, see [`Snapping::moved`](crate::Snapping::moved).
