@@ -192,7 +192,7 @@ const CLOSED: Cost = Cost::MAX;
 /// Largest cost of an edge that a wire can take.
 const MAX_OPEN: Cost = CLOSED - 1;
 
-/// Largest number of lines per axis that come from the surroundings of a wire.
+/// Number of lines per axis above which a grid keeps them further apart than the spacing.
 const MAX_LINES: f32 = 64.0;
 
 /// Number of corners of other wires from which a grid leaves out lines at close
@@ -1428,7 +1428,10 @@ impl Surroundings {
                 }
             }
         }
-        (xs.lines(search.stub), ys.lines(search.stub))
+        (
+            xs.lines(search.stub, search.spacing),
+            ys.lines(search.stub, search.spacing),
+        )
     }
 }
 
@@ -1463,8 +1466,18 @@ impl Candidates {
         }
     }
 
-    fn lines(self, stub: f32) -> Lines {
+    fn lines(self, stub: f32, spacing: f32) -> Lines {
         let distance = (stub / 4.0).max((self.max - self.min) / MAX_LINES);
+        // Rounding does not make lines at the exact spacing too close.
+        let limit = spacing * 0.98;
+        if distance > limit {
+            // Without the lines at the spacing from a wire or a block, the next wire has only
+            // places that are too close or far away.
+            let lines = Lines::new(self.lines.clone(), limit);
+            if lines.len() as f32 <= MAX_LINES {
+                return lines;
+            }
+        }
         Lines::new(self.lines, distance)
     }
 }
@@ -1636,6 +1649,32 @@ mod tests {
             );
             let turn = x - DEFAULT_STUB;
             assert_eq!(second.corners(), points(&[(turn, 10.0), (turn, -140.0)]));
+        }
+    }
+
+    /// The passage between a wall and the target has room for both wires.
+    #[test]
+    fn a_long_wire_keeps_the_spacing_in_a_passage() {
+        for x in [300.0, 900.0, 2000.0, 10_000.0] {
+            let blocks = [
+                rect(0.0, 140.0, 40.0, 20.0),
+                rect(0.0, 240.0, 40.0, 20.0),
+                rect(80.0, -400.0, x - 120.0, 530.0),
+                rect(x, 0.0, 120.0, 100.0),
+            ];
+            let turn = x - DEFAULT_STUB;
+            let first = Path::through(
+                anchor(40.0, 150.0, Side::Right),
+                anchor(x, 80.0, Side::Left),
+                &points(&[(turn, 150.0), (turn, 80.0)]),
+                DEFAULT_STUB,
+            )
+            .unwrap();
+            let second = anchor(40.0, 250.0, Side::Right);
+            let target = anchor(x, 20.0, Side::Left);
+            let second = route(second, target, &blocks, std::slice::from_ref(&first));
+            let turn = turn - DEFAULT_STUB / 2.0;
+            assert_eq!(second.corners().last(), Some(&Point::new(turn, 20.0)));
         }
     }
 
