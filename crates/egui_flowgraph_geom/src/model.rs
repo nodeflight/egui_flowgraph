@@ -234,6 +234,9 @@ pub struct Block<'a, B, P, T> {
     /// Areas on the canvas of texts that the application draws outside the block, such
     /// as its name, see [`with_text_areas`](Block::with_text_areas).
     pub text_areas: Vec<Rect>,
+    /// Port that snaps when the user moves the block, see
+    /// [`with_snap_port`](Block::with_snap_port).
+    pub snap_port: Option<P>,
 }
 
 impl<'a, B, P, T> Block<'a, B, P, T> {
@@ -253,6 +256,7 @@ impl<'a, B, P, T> Block<'a, B, P, T> {
             ports: ports.into_iter().collect(),
             port_names: PortNames::default(),
             text_areas: vec![],
+            snap_port: None,
         }
     }
 
@@ -274,6 +278,21 @@ impl<'a, B, P, T> Block<'a, B, P, T> {
     /// [`Scene::set_rect`](crate::Scene::set_rect).
     pub fn with_text_areas(mut self, areas: impl IntoIterator<Item = Rect>) -> Self {
         self.text_areas = areas.into_iter().collect();
+        self
+    }
+
+    /// Makes a port the reference for snapping when the user moves the block, for example
+    /// the only port of a small label, so that its wire becomes straight.
+    ///
+    /// The port aligns with the ports of other blocks, and otherwise snaps to the grid,
+    /// see [`Snapping::point`](crate::Snapping::point). The edges and the centre of the
+    /// block do not align. When several blocks move, the block under the pointer decides
+    /// whether its port or the rectangle around all of them snaps.
+    ///
+    /// Without a snap port, or with the id of a port that the block lacks, the rectangle
+    /// snaps, see [`Snapping::moved`](crate::Snapping::moved).
+    pub fn with_snap_port(mut self, port: P) -> Self {
+        self.snap_port = Some(port);
         self
     }
 

@@ -264,7 +264,8 @@
 //! On macOS, the Command key takes the place of Ctrl.
 //!
 //! - Dragged blocks and corners align with other blocks, and otherwise snap to
-//!   the grid. [`Flowgraph::grid`] sets the grid.
+//!   the grid. [`Flowgraph::grid`] sets the grid. A block with a
+//!   [snap port](geom::Block::with_snap_port) aligns by this port with other ports.
 //! - A wire connects only as [`Diagram::can_connect`](geom::Diagram::can_connect)
 //!   allows. During the drag, the allowed ports are marked, and the blocks
 //!   without one are dimmed.

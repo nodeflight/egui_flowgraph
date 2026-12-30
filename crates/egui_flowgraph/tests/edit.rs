@@ -47,6 +47,8 @@ struct Link {
 struct Model {
     /// Allows wires between ports of different types, as mismatches.
     allows_mismatch: bool,
+    /// Moves the block `Flag` by its port `out`.
+    snaps_flag: bool,
     nodes: Vec<Node>,
     links: Vec<Link>,
 }
@@ -85,6 +87,7 @@ impl Model {
     fn new() -> Self {
         Self {
             allows_mismatch: false,
+            snaps_flag: false,
             nodes: vec![
                 node("A", 0.0, 0.0),
                 node("B", 200.0, 0.0),
@@ -192,7 +195,12 @@ impl Diagram for Model {
                 Port::input("b", "b", 0.75, is_flag),
                 Port::output("out", "out", 0.5, is_flag),
             ];
-            Block::new(node.id, node.id, node.rect, node.orientation, ports)
+            let block = Block::new(node.id, node.id, node.rect, node.orientation, ports);
+            if is_flag && self.snaps_flag {
+                block.with_snap_port("out")
+            } else {
+                block
+            }
         })
     }
 
@@ -598,6 +606,79 @@ fn moved_blocks_snap_unless_alt_is_held() {
     h.event(Input::ModifiersChanged(Modifiers::NONE));
     drag_by(&mut h, (43.0, 156.0), (28.0, 1.0));
     assert_eq!(h.state().events[2], moved(&["A"], 27.0, 0.0, &[]));
+}
+
+/// Shows a flag of 40 by 12, or 12 by 40, whose port `out` is at `port`.
+fn with_flag(orientation: Orientation, port: (f32, f32)) -> Test {
+    let mut h = harness();
+    let (x, y) = port;
+    let model = &mut h.state_mut().model;
+    model.snaps_flag = true;
+    let flag = &mut model.nodes[3];
+    flag.orientation = orientation;
+    flag.rect = match orientation {
+        Orientation::Right => rect(x - 40.0, y - 6.0, 40.0, 12.0),
+        Orientation::Left => rect(x, y - 6.0, 40.0, 12.0),
+        Orientation::Down => rect(x - 6.0, y - 40.0, 12.0, 40.0),
+        Orientation::Up => rect(x - 6.0, y, 12.0, 40.0),
+    };
+    h.run();
+    h
+}
+
+/// Drags the flag by its middle, and returns the position of its port after it.
+fn drag_flag(h: &mut Test, by: (f32, f32)) -> Point {
+    let center = h.state().model.node("Flag").rect.center();
+    drag_by(h, (center.x, center.y), by);
+    let model = &h.state().model;
+    let scene = Scene::new(model);
+    scene.anchor(&end("Flag", "out")).unwrap().position
+}
+
+#[test]
+fn a_snap_port_goes_to_the_grid_in_every_direction() {
+    for orientation in Orientation::ALL {
+        // Starts beside the grid on both axes, far from the ports of other blocks.
+        let mut h = with_flag(orientation, (116.0, 133.0));
+        let port = drag_flag(&mut h, (22.0, -11.0));
+        assert_eq!(port, point(140.0, 120.0), "{orientation:?}");
+    }
+}
+
+#[test]
+fn a_snap_port_aligns_with_other_ports_in_every_direction() {
+    for orientation in Orientation::ALL {
+        let mut h = with_flag(orientation, (120.0, 130.0));
+        // The ports of `Fixed` are beside the grid: `a` at (403, 177) and `out` at
+        // (463, 187).
+        h.state_mut().model.nodes[4].rect = rect(403.0, 167.0, 60.0, 40.0);
+        h.run();
+        let port = drag_flag(&mut h, (0.0, 48.0));
+        assert_eq!(port, point(120.0, 177.0), "{orientation:?}");
+        let port = drag_flag(&mut h, (282.0, -57.0));
+        assert_eq!(port, point(403.0, 120.0), "{orientation:?}");
+    }
+}
+
+#[test]
+fn a_flag_beside_the_grid_gets_on_it_when_it_moves_along_its_wire() {
+    let mut h = with_flag(Orientation::Right, (120.0, 134.0));
+    assert_eq!(drag_flag(&mut h, (20.0, 0.0)), point(140.0, 140.0));
+}
+
+#[test]
+fn the_grabbed_block_decides_what_snaps() {
+    // The port of the flag goes from 133 to 140, and the top of `C`, which is that of
+    // both blocks, from 7 to 20.
+    for (grabbed, offset) in [((96.0, 133.0), 7.0), ((430.0, 20.0), 13.0)] {
+        let mut h = with_flag(Orientation::Right, (116.0, 133.0));
+        select(&mut h, &["C", "Flag"], &[]);
+        h.state_mut().model.nodes[2].rect = rect(400.0, 7.0, 60.0, 40.0);
+        h.run();
+        drag_by(&mut h, grabbed, (24.0, 14.0));
+        let expected = moved(&["C", "Flag"], 24.0, offset, &[]);
+        assert_eq!(h.state().events, [expected], "{grabbed:?}");
+    }
 }
 
 #[test]

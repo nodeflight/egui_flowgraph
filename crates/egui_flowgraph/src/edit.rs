@@ -125,14 +125,22 @@ impl<'a, D: Diagram> EditContext<'a, D> {
     }
 
     fn move_blocks(&self, grabbed: Point) -> Option<Edit<D>> {
-        let start = selected_bounds(self.scene, self.selection)?;
         let mut offset = self.offset(grabbed);
         let mut guides = vec![];
         if let Some(snapping) = self.snapping {
             let blocks = self.scene.blocks().iter();
             let others = blocks.filter(|block| !self.selection.contains_block(&block.id));
-            let others: Vec<Rect> = others.map(|block| block.rect).collect();
-            let snap = snapping.moved(start, offset, &others);
+            let snap = if let Some(port) = self.snap_port(grabbed) {
+                let ports = others.flat_map(|block| {
+                    let ports = block.ports.iter();
+                    ports.map(|port| block.anchor(port).position)
+                });
+                snapping.point(port, offset, &ports.collect::<Vec<_>>())
+            } else {
+                let start = selected_bounds(self.scene, self.selection)?;
+                let others: Vec<Rect> = others.map(|block| block.rect).collect();
+                snapping.moved(start, offset, &others)
+            };
             offset = offset + snap.offset;
             guides = snap.guides;
         }
@@ -142,6 +150,15 @@ impl<'a, D: Diagram> EditContext<'a, D> {
             overlay: Overlay::Guides(guides),
             cursor: Some(CursorIcon::Move),
         })
+    }
+
+    /// Returns the position of the snap port of the grabbed block.
+    fn snap_port(&self, grabbed: Point) -> Option<Point> {
+        let mut blocks = self.scene.blocks().iter().rev();
+        let block = blocks.find(|block| block.rect.contains(grabbed))?;
+        let id = block.snap_port.as_ref()?;
+        let port = block.ports.iter().find(|port| port.id == *id)?;
+        Some(block.anchor(port).position)
     }
 
     fn resize(&self, grabbed: Point, id: &D::BlockId, corner: Corner) -> Option<Edit<D>> {

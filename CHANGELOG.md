@@ -97,6 +97,8 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
 - `Routes::path_between` for a wire that the diagram does not contain yet.
 - Junctions of wires from the same output, hit testing, marquee selection, and
   snapping to blocks and grid.
+- `Block::with_snap_port`, which aligns a moved block by one of its ports, so that the
+  wire becomes straight. `Snapping::point` does the same for a point.
 - Preview of edits through `Scene::set_rect`, `Scene::set_route` and
   `Scene::take_wire`.
 - Removal of obsolete bends through `Scene::simplified_routes`.
