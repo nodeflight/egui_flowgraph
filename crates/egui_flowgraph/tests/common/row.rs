@@ -64,6 +64,7 @@ pub struct Pane {
     pub events: Vec<RowEvent>,
     pub hovered: Option<geom::HitOf<Row>>,
     pub transform: Option<Transform>,
+    pub view_panel: Option<egui_flowgraph::egui::Rect>,
 }
 
 impl Pane {
@@ -76,6 +77,7 @@ impl Pane {
             events: vec![],
             hovered: None,
             transform: None,
+            view_panel: None,
         }
     }
 
@@ -92,6 +94,7 @@ impl Pane {
         self.events.extend(output.events);
         self.hovered = output.hovered;
         self.transform = Some(output.transform);
+        self.view_panel = output.view_panel;
     }
 
     pub fn screen(&self, x: f32, y: f32) -> Pos2 {

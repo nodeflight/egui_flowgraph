@@ -101,6 +101,8 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
   snapping to blocks and grid.
 - `Block::with_snap_port`, which aligns a moved block by one of its ports, so that the
   wire becomes straight. `Snapping::point` does the same for a point.
+- `FlowgraphResponse::view_panel`, the place of the panel with the view controls, for
+  overlays that leave it free.
 - `Block::with_corner_on_grid`, which aligns a moved block only where its top left corner
   stays on the grid. `Snapping::moved_on_grid` does the same for a rectangle.
 - Snapping of a moved block whose port gets in line with a segment of a manual wire,

@@ -65,6 +65,9 @@ pub struct FlowgraphResponse<B, P, W> {
     pub hovered: Option<Hit<B, P, W>>,
     /// Conversion between canvas and screen, for overlays and drop positions.
     pub transform: Transform,
+    /// Rectangle of the [view panel](Flowgraph::view_panel) on the screen, for overlays
+    /// that leave it free; `None` while it is hidden or has no room.
+    pub view_panel: Option<egui::Rect>,
 }
 
 impl<'a, D: Diagram> Flowgraph<'a, D> {
@@ -405,10 +408,12 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
             }
         }
 
+        let mut view_panel = None;
         if is_sized
             && ui.is_rect_visible(rect)
             && let Some(panel) = panel.or_else(place_panel)
         {
+            view_panel = Some(panel.rect);
             show_panel(
                 &mut panel_ui,
                 &response,
@@ -423,6 +428,7 @@ impl<'a, D: Diagram> Flowgraph<'a, D> {
             events,
             hovered,
             transform,
+            view_panel,
         }
     }
 }

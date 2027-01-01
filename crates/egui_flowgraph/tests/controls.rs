@@ -437,9 +437,12 @@ fn small_widgets_drop_the_zoom_level_and_then_the_panel() {
         let rects = names.map(|name| h.query_by_label(name).map(|node| node.rect()));
         for rect in rects.iter().flatten() {
             assert!(widget.contains_rect(*rect), "{width}");
+            let panel = h.state().view_panel.expect("panel has a place");
+            assert!(panel.contains_rect(*rect), "{width}");
         }
         let count = rects.iter().flatten().count();
         assert!(count <= last && [0, 3, 4].contains(&count), "{width}");
+        assert_eq!(h.state().view_panel.is_some(), count > 0, "{width}");
         last = count;
     }
     assert_eq!(last, 0);
