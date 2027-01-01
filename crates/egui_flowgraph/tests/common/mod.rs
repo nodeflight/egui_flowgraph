@@ -6,6 +6,7 @@
 pub mod row;
 
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use egui_flowgraph::egui::{Event as Input, Modifiers, PointerButton, Pos2, Vec2};
 use egui_kittest::Harness;
@@ -52,11 +53,17 @@ pub fn drag<S>(h: &mut Harness<'_, S>, which: PointerButton, from: Pos2, by: Vec
     h.run();
 }
 
+/// Held while a test draws. The first image of a test starts the graphics driver, and the
+/// Vulkan driver 595.112.07 of NVIDIA can abort when several threads start it at once.
+static DRAWING: Mutex<()> = Mutex::new(());
+
 /// Compares the image. Other platforms rasterize edges differently, so only
 /// Linux compares. The published package contains the tests without the images.
 pub fn snapshot<S>(h: &mut Harness<'_, S>, name: &str) {
     let images = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots");
     if cfg!(target_os = "linux") && images.is_dir() {
+        // A test whose image differs panics here, which does not concern the others.
+        let _drawing = DRAWING.lock().unwrap_or_else(PoisonError::into_inner);
         h.snapshot(name);
     }
 }
