@@ -4,9 +4,9 @@ use std::borrow::Cow;
 use std::fmt::Write;
 
 use crate::{
-    Anchor, Block, BlockOf, Diagram, PORT_MARK_LENGTH, Path, Point, PortName, Rect, Router, Routes,
-    Scene, Side, Stroke, TextAlign, TextDirection, TextPlace, Trunks, WireLabels, WireOf,
-    place_wire_labels,
+    Anchor, Block, BlockOf, Diagram, PORT_MARK_LENGTH, Path, Point, PortName, PortRefOf, Rect,
+    Router, Routes, Scene, Side, Stroke, TextAlign, TextDirection, TextPlace, Trunks, WireLabels,
+    WireOf, place_wire_labels,
 };
 
 /// Appearance of the diagram `D` in the SVG export.
@@ -57,6 +57,13 @@ pub trait SvgStyle<D: Diagram> {
     fn wire(&self, wire: &WireOf<'_, D>) -> WireStyle {
         let _ = wire;
         WireStyle::default()
+    }
+
+    /// Returns whether an open arrowhead marks a port without a wire. The default marks
+    /// every such port.
+    fn marks_open_port(&self, port: &PortRefOf<'_, D>) -> bool {
+        let _ = port;
+        true
     }
 
     /// Returns the height of block names in canvas units. Port names, wire labels,
@@ -165,8 +172,8 @@ impl Default for WireStyle {
 /// contains the blocks, the port names according to
 /// [`Block::shows_port_names`](crate::Block::shows_port_names) at the places from
 /// [`svg_port_names`], and the wires with arrowheads at the inputs and dots at
-/// the junctions. An open arrowhead marks each port without a wire, see
-/// [`PortRef::mark`](crate::PortRef::mark).
+/// the junctions. An open arrowhead marks each port without a wire for which
+/// [`SvgStyle::marks_open_port`] holds, see [`PortRef::mark`](crate::PortRef::mark).
 ///
 /// The labels of the wires stand at the places from [`svg_wire_labels`]. A label
 /// without a free place is missing. Behind a label that a wire crosses, an area in the
@@ -222,7 +229,9 @@ pub fn render_svg<D: Diagram>(
     }
 
     for port in scene.open_ports().filter(|p| p.block.rect.is_finite()) {
-        canvas.mark(&port.mark(font * PORT_MARK_LENGTH));
+        if style.marks_open_port(&port) {
+            canvas.mark(&port.mark(font * PORT_MARK_LENGTH));
+        }
     }
 
     let trunks = Trunks::new(scene, &routes);
@@ -573,7 +582,7 @@ fn number(value: impl Into<f64>) -> String {
 mod tests {
     use super::*;
     use crate::testing::{Rng, TestDiagram};
-    use crate::{CanConnect, Orientation, Port, SimpleRouter};
+    use crate::{CanConnect, Direction, Orientation, Port, SimpleRouter};
 
     fn svg(diagram: &TestDiagram, style: &impl SvgStyle<TestDiagram>) -> String {
         render_svg(&Scene::new(diagram), &SimpleRouter::default(), style)
@@ -611,6 +620,27 @@ mod tests {
         // because the inputs are 5 apart. The names of the blocks do not fit
         // between them, and the bottom has a port.
         assert_eq!(svg(&diagram, &DefaultStyle), expected);
+    }
+
+    #[test]
+    fn a_style_leaves_out_the_mark_of_a_port_only() {
+        struct Outputs;
+        impl SvgStyle<TestDiagram> for Outputs {
+            fn marks_open_port(&self, port: &PortRefOf<'_, TestDiagram>) -> bool {
+                port.port.direction == Direction::Output
+            }
+        }
+        let mut diagram = TestDiagram::default();
+        diagram.block(0.0, 0.0);
+        let all = svg(&diagram, &DefaultStyle);
+        let some = svg(&diagram, &Outputs);
+        // The first line has the size of the view, which includes the marks.
+        let left_out = all.lines().skip(1).filter(|line| !some.contains(line));
+        let left_out: Vec<_> = left_out.collect();
+        // The three inputs of the block.
+        assert_eq!(left_out.len(), 3);
+        assert!(left_out.iter().all(|line| line.starts_with("<path")));
+        assert!(some.lines().skip(1).all(|line| all.contains(line)));
     }
 
     #[test]

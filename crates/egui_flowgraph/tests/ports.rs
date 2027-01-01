@@ -11,8 +11,8 @@ use egui_flowgraph::geom::{
     PortRefOf, Rect, Route, Side, TextDirection, TextPlace, Vec2, Wire, WireOf,
 };
 use egui_flowgraph::{
-    Appearance, BlockPainter, DefaultAppearance, Flowgraph, FlowgraphState, OpenPortStyle, View,
-    ViewPanel, Viewport, paint_blocks,
+    Appearance, BlockPainter, DefaultAppearance, Flowgraph, FlowgraphState, ItemState,
+    OpenPortStyle, View, ViewPanel, Viewport, paint_blocks,
 };
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -323,14 +323,19 @@ const STUB: f32 = 30.0;
 struct NeedsInputs;
 
 impl Appearance<Ports> for NeedsInputs {
-    fn open_port_style(&self, port: &PortRefOf<'_, Ports>, visuals: &Visuals) -> OpenPortStyle {
-        match port.port.direction {
+    fn open_port_style(
+        &self,
+        port: &PortRefOf<'_, Ports>,
+        _: ItemState,
+        visuals: &Visuals,
+    ) -> Option<OpenPortStyle> {
+        Some(match port.port.direction {
             Direction::Input => OpenPortStyle {
                 color: MISSING,
                 stub: STUB,
             },
             Direction::Output => OpenPortStyle::new(visuals),
-        }
+        })
     }
 }
 
@@ -389,11 +394,16 @@ fn a_style_colours_the_mark_and_leads_a_stub_outwards() {
 fn a_length_that_is_no_length_gives_no_stub() {
     struct Stub(f32);
     impl Appearance<Ports> for Stub {
-        fn open_port_style(&self, _: &PortRefOf<'_, Ports>, _: &Visuals) -> OpenPortStyle {
-            OpenPortStyle {
+        fn open_port_style(
+            &self,
+            _: &PortRefOf<'_, Ports>,
+            _: ItemState,
+            _: &Visuals,
+        ) -> Option<OpenPortStyle> {
+            Some(OpenPortStyle {
                 color: MISSING,
                 stub: self.0,
-            }
+            })
         }
     }
     for length in [0.0, -5.0, f32::NAN, f32::INFINITY] {
@@ -436,6 +446,83 @@ fn rings_take_the_place_of_marks_and_stubs() {
         vec2(0.0, 40.0),
     );
     assert_eq!(lines(&harness), (vec![], vec![]));
+}
+
+/// Marks inputs while the pointer is over their block.
+struct InputsOnHover;
+
+impl Appearance<Ports> for InputsOnHover {
+    fn open_port_style(
+        &self,
+        port: &PortRefOf<'_, Ports>,
+        block: ItemState,
+        visuals: &Visuals,
+    ) -> Option<OpenPortStyle> {
+        match port.port.direction {
+            Direction::Input => block.hovered.then_some(OpenPortStyle {
+                color: MISSING,
+                stub: 0.0,
+            }),
+            Direction::Output => Some(OpenPortStyle::new(visuals)),
+        }
+    }
+}
+
+#[test]
+fn a_style_can_leave_out_a_mark_until_the_pointer_is_over_the_block() {
+    let ports = || Ports {
+        wires: vec![],
+        ..ports()
+    };
+    let harness = |appearance: &'static dyn Appearance<Ports>| {
+        let ports = ports();
+        let builder = Harness::builder().with_size(vec2(860.0, 300.0));
+        let mut harness = builder.build_ui_state(
+            move |ui, state: &mut State| {
+                let widget = Flowgraph::new(&ports, state).appearance(appearance);
+                widget.view_panel(ViewPanel::Hidden).show(ui);
+            },
+            State::default(),
+        );
+        harness.run();
+        harness
+    };
+    let shapes = |harness: &Harness<'_, State>| -> Vec<Shape> {
+        let shapes = harness.output().shapes.iter();
+        shapes.map(|clipped| clipped.shape.clone()).collect()
+    };
+    let mut hidden = harness(&InputsOnHover);
+    assert_eq!(missing_lines(&shapes(&hidden)).0, [] as [Vec<Pos2>; 0]);
+
+    // The port without a mark has its place and its name for screen readers.
+    let input = hidden.get_by_label("Right: in 0").rect().center();
+    let body = hidden.get_by_label("Right").rect().center();
+    for place in [body, input] {
+        hidden.hover_at(place);
+        hidden.run();
+        let marks = missing_lines(&shapes(&hidden)).0;
+        assert_eq!(marks.len(), 1, "{place:?}");
+        assert!(marks[0].iter().all(|corner| corner.distance(input) < 20.0));
+    }
+
+    // Each port that the wire can end at has its ring, wherever the pointer is.
+    let rings = |harness: &mut Harness<'_, State>| {
+        let output = harness.get_by_label("Right: out 1").rect().center();
+        begin_drag(harness, PointerButton::Primary, output, vec2(0.0, 40.0));
+        let shapes = shapes(harness);
+        assert_eq!(missing_lines(&shapes).0, [] as [Vec<Pos2>; 0]);
+        let circles = shapes.into_iter().filter_map(|shape| match shape {
+            Shape::Circle(circle) => Some(circle.center),
+            _ => None,
+        });
+        let mut circles: Vec<Pos2> = circles.collect();
+        circles.sort_by(|a, b| (a.x, a.y).partial_cmp(&(b.x, b.y)).expect("no NaN"));
+        circles
+    };
+    let with_hidden_marks = rings(&mut hidden);
+    let blocks = ports().blocks;
+    assert!(with_hidden_marks.len() >= blocks.len());
+    assert_eq!(with_hidden_marks, rings(&mut harness(&DefaultAppearance)));
 }
 
 /// Records the places of the port names of all blocks in a frame.

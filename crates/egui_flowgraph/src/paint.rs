@@ -247,11 +247,12 @@ impl<D: Diagram> Paint<'_, D> {
             };
             let port_names =
                 block.place_port_names(font_size * SMALL_TEXT, |text| text_width(painter, text));
+            let state = state(&block.id);
             self.appearance.paint_block(&BlockPainter {
                 painter,
                 transform: self.transform,
                 block,
-                state: state(&block.id),
+                state,
                 visuals: self.visuals,
                 font_size,
                 port_names: &port_names,
@@ -263,16 +264,23 @@ impl<D: Diagram> Paint<'_, D> {
             for port in open {
                 // The wire being drawn, or the ring of an allowed port, takes the
                 // place of the mark.
-                if !wiring.is_some_and(|wiring| wiring.replaces_mark(&port)) {
-                    self.open_port(painter, &port, font_size * PORT_MARK_LENGTH);
+                if !wiring.is_some_and(|wiring| wiring.replaces_mark(&port))
+                    && let Some(style) = self.appearance.open_port_style(&port, state, self.visuals)
+                {
+                    self.open_port(painter, &port, style, font_size * PORT_MARK_LENGTH);
                 }
             }
         }
     }
 
     /// Paints the mark of a port without a wire, and the stub that leads to it.
-    fn open_port(&self, painter: &Painter, port: &PortRefOf<'_, D>, length: f32) {
-        let OpenPortStyle { color, stub } = self.appearance.open_port_style(port, self.visuals);
+    fn open_port(
+        &self,
+        painter: &Painter,
+        port: &PortRefOf<'_, D>,
+        OpenPortStyle { color, stub }: OpenPortStyle,
+        length: f32,
+    ) {
         let style = WireStyle {
             color,
             dash: STUB_DASH.to_vec(),

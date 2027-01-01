@@ -40,7 +40,8 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
   toolbar of the application (`ViewControls`), with replaceable contents
   (`ViewButtons`). A fit keeps the diagram clear of the panel.
 - Marks at ports without a wire, which show the direction of the signal.
-  `Appearance::open_port_style` gives a mark another colour and a dotted stub. Rings on
+  `Appearance::open_port_style` gives a mark another colour and a dotted stub, or leaves it
+  out, for example while the pointer is not over the block. Rings on
   hovered ports and on allowed targets of a connection contain the same mark.
 - Block names that keep clear of port names and marks.
 - `paint_blocks`, which paints the blocks of a diagram without the widget, for example
@@ -79,7 +80,8 @@ Contents of the first release, 0.1.0. It requires egui 0.38 and Rust 1.95.
   `SvgStyle::occupied` the areas that they keep clear of.
 - `wires_between`, the wires with both ends in a set of blocks.
 - `Scene::open_ports` and `PortRef::mark` for ports without a wire. The SVG export
-  draws the same marks as the widget.
+  draws the same marks as the widget, apart from those that
+  `SvgStyle::marks_open_port` leaves out.
 - Trait `Router`, bends placed by the user, and the route cache `Routes`.
 - `MazeRouter`, the router of the widget by default. It leads wires around blocks,
   keeps wires of different outputs apart, and lets wires of one output share a

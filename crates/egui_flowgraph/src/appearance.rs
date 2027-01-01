@@ -81,13 +81,22 @@ pub trait Appearance<D: Diagram> {
     }
 
     /// Returns the style of the mark at a port without a wire, for example to show
-    /// that the port needs one.
+    /// that the port needs one. `None` paints no mark.
+    ///
+    /// `block` is the state of the block with the port. It is hovered while the pointer is
+    /// over the block or one of its ports, so an optional port can have a mark only then.
+    /// A port without a mark keeps its place, its name and its connections.
     ///
     /// While the user draws a wire, the ring of an allowed port takes the place of the
-    /// mark.
-    fn open_port_style(&self, port: &PortRefOf<'_, D>, visuals: &Visuals) -> OpenPortStyle {
-        let _ = port;
-        OpenPortStyle::new(visuals)
+    /// mark, also where this method returns `None`.
+    fn open_port_style(
+        &self,
+        port: &PortRefOf<'_, D>,
+        block: ItemState,
+        visuals: &Visuals,
+    ) -> Option<OpenPortStyle> {
+        let _ = (port, block);
+        Some(OpenPortStyle::new(visuals))
     }
 
     /// Paints decorations of a wire, such as badges and markers, on top of all
