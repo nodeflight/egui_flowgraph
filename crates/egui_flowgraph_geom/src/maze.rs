@@ -21,7 +21,7 @@ use crate::{
 ///    [`spacing`](MazeRouter::spacing),
 /// 3. sections through a [text](RouteRequest::texts) outside the blocks,
 /// 4. sections closer to a block than half a [`stub`](MazeRouter::stub),
-/// 5. crossings and bends,
+/// 5. crossings and bends, with more for a crossing of the arrow at another port,
 /// 6. length.
 ///
 /// The wire passes through a block only if no free way exists. The other terms are
@@ -156,9 +156,16 @@ const BEND: Cost = STUB * 5 / 2;
 
 /// Additional cost of a bend at half a stub from a port, before the preferred
 /// distance.
-const EARLY_BEND: Cost = STUB * 3 / 4;
+const EARLY_BEND: Cost = STUB * 5 / 4;
 
 const CROSSING: Cost = STUB * 4;
+
+/// Length of the straight piece at a port that a mark such as an arrow covers, as a
+/// fraction of a stub.
+const MARKED: f32 = 3.0 / 4.0;
+
+/// Additional cost of crossing that piece of another port.
+const CROSSING_MARK: Cost = STUB * 4;
 
 /// Distance from texts, as a fraction of a stub.
 const TEXT_DISTANCE: f32 = 1.0 / 8.0;
@@ -606,6 +613,9 @@ impl Grid {
         for segment in &surroundings.segments {
             grid.add_segment(search, segment);
         }
+        for rect in &surroundings.marks {
+            grid.add_crossing(rect, CROSSING_MARK);
+        }
         for exit in [search.source, search.target] {
             grid.close_exit(exit)?;
         }
@@ -702,10 +712,10 @@ impl Grid {
         };
         let (step_along, step_across) = if horizontal { (1, width) } else { (width, 1) };
         let index = |along: usize, across: usize| along * step_along + across * step_across;
-        let (parallel, crossing) = if horizontal {
-            (&mut self.right, &mut self.down)
+        let parallel = if horizontal {
+            &mut self.right
         } else {
-            (&mut self.down, &mut self.right)
+            &mut self.down
         };
 
         // Rounding does not make lines at the exact spacing too close.
@@ -715,10 +725,29 @@ impl Grid {
             // Wires that follow each other on one line look like one wire. A
             // branch may go on where the trunk turns.
             let beyond = if segment.is_sibling { 0.0 } else { close };
+            // Line, start and end of the straight pieces at the own ports.
+            let exits = [search.source, search.target].map(|exit| {
+                let (end, turn) = (exit.end, exit.turn());
+                (is_horizontal(exit.port.side) == horizontal).then(|| {
+                    if horizontal {
+                        (end.y, end.x.min(turn.x), end.x.max(turn.x))
+                    } else {
+                        (end.x, end.y.min(turn.y), end.y.max(turn.y))
+                    }
+                })
+            });
             along.for_gaps(from - beyond, to + beyond, |i, overlap| {
                 let costs = [ON_WIRE, NEAR_WIRE].map(|cost| search.cost(overlap * cost).max(1));
                 for j in lines.clone() {
                     let is_beside = (across.0[j] - at).abs() >= spacing * 0.25;
+                    // The port gives the place of this piece. With a cost, a wire to one of
+                    // several close ports would turn early, over the arrows of the others.
+                    let is_exit = exits.iter().flatten().any(|&(line, from, to)| {
+                        across.0[j] == line && along.0[i] >= from && along.0[i + 1] <= to
+                    });
+                    if is_beside && is_exit {
+                        continue;
+                    }
                     add(&mut parallel[index(i, j)], costs[usize::from(is_beside)]);
                 }
             });
@@ -729,16 +758,36 @@ impl Grid {
         if segment.is_sibling {
             return;
         }
+        self.add_crossing(&segment.rect, CROSSING);
+    }
+
+    /// Adds the cost of crossing a horizontal or vertical segment.
+    fn add_crossing(&mut self, segment: &Rect, cost: Cost) {
+        let width = self.xs.len();
+        let (min, max) = (segment.min(), segment.max());
+        let horizontal = min.y == max.y;
+        let (along, across, at, from, to) = if horizontal {
+            (&self.xs, &self.ys, min.y, min.x, max.x)
+        } else {
+            (&self.ys, &self.xs, min.x, min.y, max.y)
+        };
+        let (step_along, step_across) = if horizontal { (1, width) } else { (width, 1) };
+        let index = |along: usize, across: usize| along * step_along + across * step_across;
+        let crossing = if horizontal {
+            &mut self.down
+        } else {
+            &mut self.right
+        };
         // On a line, the crossing is at a node, and each of its two edges has
         // half of the cost.
         let before = across.0.partition_point(|&line| line < at);
         let on_line = across.0.get(before) == Some(&at);
         for i in along.within(from, to) {
             if on_line {
-                add(&mut crossing[index(i, before)], CROSSING / 2);
+                add(&mut crossing[index(i, before)], cost / 2);
             }
             if before > 0 {
-                let cost = if on_line { CROSSING / 2 } else { CROSSING };
+                let cost = if on_line { cost / 2 } else { cost };
                 add(&mut crossing[index(i, before - 1)], cost);
             }
         }
@@ -1320,6 +1369,9 @@ struct Surroundings {
     blocks: Vec<Rect>,
     texts: Vec<Rect>,
     segments: Vec<Segment>,
+    /// Pieces at the ports of other wires that a mark such as an arrow covers, without width or
+    /// height.
+    marks: Vec<Rect>,
 }
 
 impl Surroundings {
@@ -1352,11 +1404,26 @@ impl Surroundings {
                 is_sibling: false,
             });
         segments.extend(exits.filter(|exit| exit.rect.overlaps(&reach)));
+        let placed = search.request.wires.iter();
+        let ports = placed
+            .flat_map(|path| [path.source(), path.target()])
+            .chain(search.request.pending.iter().copied())
+            .filter(|port| !own.contains(port));
+        let mut marks = vec![];
+        for port in ports {
+            let end = port.position + port.normal() * (search.stub * MARKED);
+            let mark = Rect::from_corners(port.position, end);
+            // Several wires can have the same port.
+            if mark.overlaps(&region) && !marks.contains(&mark) {
+                marks.push(mark);
+            }
+        }
         Self {
             region,
             blocks: within(search.request.obstacles),
             texts: within(search.request.texts),
             segments,
+            marks,
         }
     }
 
@@ -2251,6 +2318,69 @@ mod tests {
             }
             taken.sort_unstable();
             assert_eq!(taken, expected);
+        }
+    }
+
+    /// Routes wires to close ports one after another, the nearest first as in a diagram, and
+    /// checks that none crosses the arrow of another.
+    #[test]
+    fn wires_to_close_ports_turn_before_the_arrows() {
+        // Long enough for the arrow of every drawing in this workspace.
+        let arrow = 11.0;
+        let sources = [
+            anchor(40.0, 265.0, Side::Right),
+            anchor(40.0, 315.0, Side::Right),
+        ];
+        for side in Side::ALL {
+            for (pitch, nets) in [(6.5, 1), (20.0, 1), (20.0, 2)] {
+                let length = pitch * 16.0;
+                let block = if is_horizontal(side) {
+                    rect(300.0, 300.0, 60.0, length)
+                } else {
+                    rect(300.0, 300.0, length, 60.0)
+                };
+                let mut wires: Vec<[Anchor; 2]> = (0..15)
+                    .map(|i| {
+                        let along = (i + 1) as f32 / 16.0;
+                        let position = block.point_on_side(side, along);
+                        [sources[i % nets], Anchor { position, side }]
+                    })
+                    .collect();
+                wires.sort_by(|a, b| {
+                    let distance = |wire: &[Anchor; 2]| {
+                        let offset = wire[1].position - wire[0].position;
+                        offset.x.abs() + offset.y.abs()
+                    };
+                    distance(a).total_cmp(&distance(b))
+                });
+                let mut paths: Vec<Path> = vec![];
+                for (i, &[source, target]) in wires.iter().enumerate() {
+                    let pending: Vec<Anchor> = wires[i + 1..].concat();
+                    let request = RouteRequest {
+                        source,
+                        target,
+                        obstacles: &[block],
+                        texts: &[],
+                        wires: &paths,
+                        pending: &pending,
+                        previous: None,
+                    };
+                    let path = request.path(&MazeRouter::default());
+                    paths.push(path.expect("wire has a path"));
+                }
+                for path in &paths {
+                    for &[_, other] in wires.iter().filter(|wire| wire[1] != path.target()) {
+                        let end = other.position + other.normal() * arrow;
+                        let arrow = Rect::from_corners(other.position, end);
+                        assert!(
+                            !path
+                                .segments()
+                                .any(|(a, b)| Rect::from_corners(a, b).overlaps(&arrow)),
+                            "{side:?}, {pitch} apart, {nets} sources: {path:?} over {other:?}",
+                        );
+                    }
+                }
+            }
         }
     }
 
