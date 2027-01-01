@@ -608,6 +608,36 @@ fn moved_blocks_snap_unless_alt_is_held() {
     assert_eq!(h.state().events[2], moved(&["A"], 27.0, 0.0, &[]));
 }
 
+#[test]
+fn a_moved_block_lines_up_with_its_manual_wire() {
+    // The wire from `A` runs at y = 93 before it reaches `B`, beside the grid.
+    let bends = [(90.0, 20.0), (90.0, 93.0), (150.0, 93.0), (150.0, 10.0)];
+    let wired = || {
+        let mut h = harness();
+        h.state_mut().model.links[0].bends = bends.map(|(x, y)| point(x, y)).to_vec();
+        h.run();
+        h
+    };
+    let mut h = wired();
+    drag_by(&mut h, (30.0, 20.0), (0.0, 71.0));
+    let [Event::Move { offset, .. }] = &h.state().events[..] else {
+        panic!("{:?}", h.state().events);
+    };
+    assert_eq!(*offset, geom::Vec2::new(0.0, 73.0));
+    let wires = &h.state().picture.wires;
+    let (_, path) = wires.iter().find(|(id, _)| *id == 0).unwrap();
+    let expected = [(60.0, 93.0), (150.0, 93.0), (150.0, 10.0), (200.0, 10.0)];
+    assert_eq!(path.points(), expected.map(|(x, y)| point(x, y)));
+
+    // Further away, the block goes to the grid.
+    let mut h = wired();
+    drag_by(&mut h, (30.0, 20.0), (0.0, 58.0));
+    let [Event::Move { offset, .. }] = &h.state().events[..] else {
+        panic!("{:?}", h.state().events);
+    };
+    assert_eq!(*offset, geom::Vec2::new(0.0, 60.0));
+}
+
 /// Shows a flag of 40 by 12, or 12 by 40, whose port `out` is at `port`.
 fn with_flag(orientation: Orientation, port: (f32, f32)) -> Test {
     let mut h = harness();

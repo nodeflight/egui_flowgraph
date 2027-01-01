@@ -155,6 +155,7 @@ mod place;
 mod router;
 mod routes;
 mod scene;
+mod segments;
 mod shape;
 mod simplify;
 mod snap;
@@ -179,7 +180,7 @@ pub use routes::Routes;
 pub use scene::{Anchor, Connection, EndpointError, PORT_MARK_LENGTH, PortRef, Scene};
 pub use shape::{Corner, Point, Rect, Vec2};
 pub use simplify::RouteChange;
-pub use snap::{Axis, Guide, Snap, Snapping};
+pub use snap::{Axis, Guide, SegmentLine, Snap, Snapping};
 pub use svg::{
     BlockBody, DefaultStyle, SvgElements, SvgStyle, WireStyle, escape_xml, render_svg,
     svg_port_names, svg_text_width, svg_wire_labels,

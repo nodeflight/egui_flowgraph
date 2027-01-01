@@ -49,7 +49,7 @@ pub(crate) struct Edit<D: Diagram> {
 
 /// Marks that exist only during the drag.
 pub(crate) enum Overlay<D: Diagram> {
-    /// Lines through aligned blocks.
+    /// Lines through aligned blocks, and along the wires that a port is in line with.
     Guides(Vec<Guide>),
     Wiring(Wiring<D>),
 }
@@ -131,16 +131,22 @@ impl<'a, D: Diagram> EditContext<'a, D> {
         if let Some(snapping) = self.snapping {
             let blocks = self.scene.blocks().iter();
             let others = blocks.filter(|block| !self.selection.contains_block(&block.id));
+            let segments = self.scene.segment_lines(
+                |id| self.selection.contains_block(id),
+                offset,
+                snapping.threshold,
+                self.router.stub(),
+            );
             let snap = if let Some(port) = self.snap_port(grabbed) {
                 let ports = others.flat_map(|block| {
                     let ports = block.ports.iter();
                     ports.map(|port| block.anchor(port).position)
                 });
-                snapping.point(port, offset, &ports.collect::<Vec<_>>())
+                snapping.point(port, offset, &ports.collect::<Vec<_>>(), &segments)
             } else {
                 let start = self.snapped_bounds()?;
                 let others: Vec<Rect> = others.map(|block| block.rect).collect();
-                snapping.moved(start, offset, &others)
+                snapping.moved(start, offset, &others, &segments)
             };
             offset = offset + snap.offset;
             guides = snap.guides;

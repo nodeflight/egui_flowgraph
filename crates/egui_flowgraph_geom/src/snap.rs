@@ -23,6 +23,35 @@ pub struct Guide {
     pub to: Point,
 }
 
+/// Segment of a wire that a moved port can line up with, from
+/// [`Scene::segment_lines`](crate::Scene::segment_lines).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SegmentLine {
+    /// Position of the port before the drag.
+    pub port: Point,
+    /// Coordinate that the port and the segment share when they are in line.
+    pub axis: Axis,
+    /// End of the segment that is further along the wire, as seen from the port.
+    pub end: Point,
+}
+
+impl SegmentLine {
+    /// Returns the movement that puts the port in line after `offset`.
+    fn delta(&self, offset: Vec2) -> f32 {
+        self.axis.of(self.end) - self.axis.of(self.port + offset)
+    }
+
+    fn guide(&self, offset: Vec2) -> Guide {
+        let port = self.port + offset;
+        let (from, to) = if self.axis.other().of(port) <= self.axis.other().of(self.end) {
+            (port, self.end)
+        } else {
+            (self.end, port)
+        };
+        Guide { from, to }
+    }
+}
+
 /// Snap settings.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Snapping {
@@ -41,24 +70,32 @@ impl Snapping {
     ///
     /// `start` is the rectangle before the drag, or the rectangle around
     /// several moved blocks, and `offset` the movement of the pointer. `others`
-    /// are the blocks that do not move.
+    /// are the blocks that do not move, and `segments` the wire segments that ports of
+    /// the moved blocks can line up with.
     ///
     /// Each axis snaps on its own. The edges and the centre of the rectangle
-    /// align with the edges and centres of `others`, and the nearest alignment
-    /// within the threshold wins. Without one, the top left corner snaps to the
+    /// align with the edges and centres of `others`, its ports with `segments`, and the
+    /// nearest alignment within the threshold wins. Without one, the top left corner snaps to the
     /// grid. The start is a target as well if it is nearer than the alignment
     /// or the grid line, so a block off the grid can move along one axis and
     /// return to its place.
     ///
     /// Rectangles that are not finite are ignored; if `start` is one, the
     /// returned offset is zero.
-    pub fn moved(&self, start: Rect, offset: Vec2, others: &[Rect]) -> Snap {
+    pub fn moved(
+        &self,
+        start: Rect,
+        offset: Vec2,
+        others: &[Rect],
+        segments: &[SegmentLine],
+    ) -> Snap {
         let rect = start.translated(offset);
         let (min, center, max) = (rect.min(), rect.center(), rect.max());
         self.snap(
             [&[min.x, center.x, max.x], &[min.y, center.y, max.y]],
             offset,
             others,
+            segments,
             |snap| rect.translated(snap),
         )
     }
@@ -68,17 +105,24 @@ impl Snapping {
     ///
     /// `start` is the point before the drag, and `offset` the movement of the pointer.
     /// `others` are the points to align with, such as the ports of the blocks that do
-    /// not move.
+    /// not move, and `segments` the wire segments that ports of the moved blocks can line
+    /// up with.
     ///
-    /// Each axis snaps on its own to the nearest of `others` within the threshold, and
-    /// without one to the grid. A [`Guide`] leads from the point to those that it is
+    /// Each axis snaps on its own to the nearest of `others` and `segments` within the
+    /// threshold, and without one to the grid. A [`Guide`] leads from the point to those that it is
     /// aligned with. The start is a target only as a whole, if it is nearer than the
     /// others on both axes. A point off the grid that moves along one axis thus gets on
     /// the grid on the other axis too, unlike a rectangle in [`moved`](Snapping::moved).
     ///
     /// Points that are not finite are ignored; if `start` is one, the returned offset
     /// is zero.
-    pub fn point(&self, start: Point, offset: Vec2, others: &[Point]) -> Snap {
+    pub fn point(
+        &self,
+        start: Point,
+        offset: Vec2,
+        others: &[Point],
+        segments: &[SegmentLine],
+    ) -> Snap {
         let point = start + offset;
         if !point.is_finite() {
             return Snap::default();
@@ -87,7 +131,8 @@ impl Snapping {
         let others: Vec<Rect> = others.map(|&at| Rect::from_corners(at, at)).collect();
         let targets = |axis: Axis| {
             let targets = others.iter().map(move |other| axis.of(other.min()));
-            self.target(&[axis.of(point)], targets)
+            let segments = deltas(segments, axis, offset);
+            self.target(&[axis.of(point)], targets, segments)
         };
         let snaps = [targets(Axis::X), targets(Axis::Y)];
         let to_start = offset * -1.0;
@@ -99,14 +144,12 @@ impl Snapping {
         };
         let snapped = point + correction;
         let lines = [&[snapped.x][..], &[snapped.y]];
+        let rect = Rect::from_corners(snapped, snapped);
+        let mut guides = guides(lines, &snaps, &rect, &others);
+        guides.extend(segment_guides(segments, &snaps, offset + correction));
         Snap {
             offset: correction,
-            guides: guides(
-                lines,
-                &snaps,
-                &Rect::from_corners(snapped, snapped),
-                &others,
-            ),
+            guides,
         }
     }
 
@@ -119,7 +162,7 @@ impl Snapping {
     pub fn resized(&self, start: Rect, corner: Corner, offset: Vec2, others: &[Rect]) -> Snap {
         let dragged = start.corner(corner) + offset;
         let fixed = start.corner(corner.opposite());
-        self.snap([&[dragged.x], &[dragged.y]], offset, others, |snap| {
+        self.snap([&[dragged.x], &[dragged.y]], offset, others, &[], |snap| {
             Rect::from_corners(fixed, dragged + snap)
         })
     }
@@ -130,7 +173,8 @@ impl Snapping {
     /// the pointer. Returns the movement to add, by the rules of
     /// [`moved`](Snapping::moved) with `others` as the alignments.
     pub fn line(&self, start: f32, offset: f32, others: &[f32]) -> f32 {
-        let snap = self.snap_axis(&[start + offset], offset, others.iter().copied());
+        let others = others.iter().copied();
+        let snap = self.snap_axis(&[start + offset], offset, others, std::iter::empty());
         if snap.delta.is_finite() {
             snap.delta
         } else {
@@ -145,25 +189,31 @@ impl Snapping {
         lines: [&[f32]; 2],
         offset: Vec2,
         others: &[Rect],
+        segments: &[SegmentLine],
         apply: impl Fn(Vec2) -> Rect,
     ) -> Snap {
         if !apply(Vec2::default()).is_finite() {
             return Snap::default();
         }
         let others: Vec<Rect> = others.iter().copied().filter(Rect::is_finite).collect();
-        let [x, y] = [(Axis::X, offset.x), (Axis::Y, offset.y)].map(|(axis, offset)| {
+        let snaps = [(Axis::X, offset.x), (Axis::Y, offset.y)].map(|(axis, along)| {
             let targets = others.iter().flat_map(|other| axis.lines(other));
-            self.snap_axis(lines[axis as usize], offset, targets)
+            let segments = deltas(segments, axis, offset);
+            self.snap_axis(lines[axis as usize], along, targets, segments)
         });
+        let [x, y] = &snaps;
         let correction = Vec2::new(x.delta, y.delta);
 
         let moved = |lines: &[f32], delta: f32| -> Vec<f32> {
             lines.iter().map(|line| line + delta).collect()
         };
         let lines = [moved(lines[0], x.delta), moved(lines[1], y.delta)];
+        let rect = apply(correction);
+        let mut guides = guides([&lines[0], &lines[1]], &snaps, &rect, &others);
+        guides.extend(segment_guides(segments, &snaps, offset + correction));
         Snap {
             offset: correction,
-            guides: guides([&lines[0], &lines[1]], &[x, y], &apply(correction), &others),
+            guides,
         }
     }
 
@@ -172,8 +222,9 @@ impl Snapping {
         lines: &[f32],
         offset: f32,
         targets: impl Iterator<Item = f32>,
+        segments: impl Iterator<Item = f32>,
     ) -> AxisSnap {
-        let target = self.target(lines, targets);
+        let target = self.target(lines, targets, segments);
         // On a tie, the start wins, so that the drag changes nothing.
         if offset.abs() <= target.limit {
             AxisSnap {
@@ -185,9 +236,16 @@ impl Snapping {
         }
     }
 
-    /// Snaps to an alignment or the grid, regardless of the start.
-    fn target(&self, lines: &[f32], targets: impl Iterator<Item = f32>) -> AxisSnap {
-        let aligned = nearest(lines, targets, self.threshold);
+    /// Snaps to an alignment or the grid, regardless of the start. `segments` are the
+    /// movements that put a port in line with a wire segment.
+    fn target(
+        &self,
+        lines: &[f32],
+        targets: impl Iterator<Item = f32>,
+        segments: impl Iterator<Item = f32>,
+    ) -> AxisSnap {
+        let targets = targets.flat_map(|target| lines.iter().map(move |line| target - line));
+        let aligned = nearest(targets.chain(segments), self.threshold);
         let target = aligned.or_else(|| self.grid_offset(lines[0]));
         AxisSnap {
             delta: target.unwrap_or(0.0),
@@ -255,8 +313,7 @@ impl Axis {
     /// Returns the guide at `line`; `None` if no other rectangle is aligned
     /// with it.
     fn guide(self, line: f32, rect: &Rect, others: &[Rect]) -> Option<Guide> {
-        // The offset rounds, so aligned positions differ in the last digits.
-        let same = |other: f32| (other - line).abs() <= line.abs().max(1.0) * 1e-5;
+        let same = |other: f32| is_same(other, line, line);
         let across = self.other();
         let mut aligned = others
             .iter()
@@ -285,12 +342,35 @@ impl Axis {
     }
 }
 
-/// Returns the smallest movement that puts one of `lines` on one of `targets`;
-/// `None` if all are further away than `threshold`. The first of equally small
-/// movements wins.
-fn nearest(lines: &[f32], targets: impl Iterator<Item = f32>, threshold: f32) -> Option<f32> {
-    targets
-        .flat_map(|target| lines.iter().map(move |line| target - line))
+/// Returns the movements along `axis` that put a port in line after `offset`.
+fn deltas(segments: &[SegmentLine], axis: Axis, offset: Vec2) -> impl Iterator<Item = f32> {
+    let segments = segments.iter().filter(move |line| line.axis == axis);
+    segments.map(move |line| line.delta(offset))
+}
+
+/// Returns the guides along the segments that are in line after `offset`.
+fn segment_guides(
+    segments: &[SegmentLine],
+    snaps: &[AxisSnap; 2],
+    offset: Vec2,
+) -> impl Iterator<Item = Guide> {
+    let segments = segments.iter().filter(move |line| {
+        let near = snaps[line.axis as usize].near_others;
+        near && is_same(line.delta(offset), 0.0, line.axis.of(line.end))
+    });
+    segments.map(move |line| line.guide(offset))
+}
+
+/// Returns whether two positions of about the size `size` are the same. An offset
+/// rounds, so aligned positions differ in the last digits.
+fn is_same(a: f32, b: f32, size: f32) -> bool {
+    (a - b).abs() <= size.abs().max(1.0) * 1e-5
+}
+
+/// Returns the smallest of `movements`; `None` if all are longer than `threshold`. The
+/// first of equally small movements wins.
+fn nearest(movements: impl Iterator<Item = f32>, threshold: f32) -> Option<f32> {
+    movements
         .filter(|delta| delta.abs() <= threshold)
         .min_by(|a, b| a.abs().total_cmp(&b.abs()))
 }
@@ -319,7 +399,7 @@ mod tests {
     /// Snaps `rect` after a drag from a place far away.
     fn moved(snapping: &Snapping, rect: Rect, others: &[Rect]) -> Snap {
         let offset = Vec2::new(1000.0, 1000.0);
-        snapping.moved(rect.translated(offset * -1.0), offset, others)
+        snapping.moved(rect.translated(offset * -1.0), offset, others, &[])
     }
 
     /// Snaps `rect` after a drag of `corner` over a long distance.
@@ -337,17 +417,17 @@ mod tests {
     #[test]
     fn a_point_snaps_to_points_and_then_to_the_grid() {
         let others = [at(100.0, 13.0), at(f32::NAN, 41.0)];
-        let snap = GRID.point(at(0.0, 0.0), Vec2::new(52.0, 11.0), &others);
+        let snap = GRID.point(at(0.0, 0.0), Vec2::new(52.0, 11.0), &others, &[]);
         // The grid line at 10 is nearer than the other point.
         assert_eq!(snap.offset, Vec2::new(-2.0, 2.0));
         assert_eq!(snap.guides, [guide((50.0, 13.0), (100.0, 13.0))]);
 
-        let snap = GRID.point(at(0.0, 0.0), Vec2::new(52.0, 41.0), &others);
+        let snap = GRID.point(at(0.0, 0.0), Vec2::new(52.0, 41.0), &others, &[]);
         assert_eq!(snap.offset, Vec2::new(-2.0, -1.0));
         assert!(snap.guides.is_empty());
-        let free = FREE.point(at(0.0, 0.0), Vec2::new(52.0, 41.0), &others);
+        let free = FREE.point(at(0.0, 0.0), Vec2::new(52.0, 41.0), &others, &[]);
         assert_eq!(free, Snap::default());
-        let lost = GRID.point(at(f32::NAN, 0.0), Vec2::new(52.0, 41.0), &others);
+        let lost = GRID.point(at(f32::NAN, 0.0), Vec2::new(52.0, 41.0), &others, &[]);
         assert_eq!(lost, Snap::default());
     }
 
@@ -356,7 +436,7 @@ mod tests {
         let start = at(20.0, 6.0);
         let moved = |x, y| {
             let offset = Vec2::new(x, y);
-            offset + GRID.point(start, offset, &[]).offset
+            offset + GRID.point(start, offset, &[], &[]).offset
         };
         assert_eq!(moved(3.0, 1.0), Vec2::default());
         // Along one axis, the point gets on the grid on the other one too.
@@ -431,7 +511,7 @@ mod tests {
         let start = rect(13.0, 28.0, 34.0, 17.0);
         let total = |x: f32, y: f32| {
             let offset = Vec2::new(x, y);
-            offset + GRID.moved(start, offset, &[]).offset
+            offset + GRID.moved(start, offset, &[], &[]).offset
         };
         assert_eq!(total(0.0, 0.0), Vec2::new(0.0, 0.0));
         assert_eq!(total(41.0, 0.5), Vec2::new(37.0, 0.0));
@@ -441,7 +521,7 @@ mod tests {
 
         // Another block is 1 further, so the nearer of the two wins.
         let others = [rect(14.0, 100.0, 60.0, 20.0)];
-        let x = |x| x + GRID.moved(start, Vec2::new(x, 0.0), &others).offset.x;
+        let x = |x| x + GRID.moved(start, Vec2::new(x, 0.0), &others, &[]).offset.x;
         assert_eq!(x(0.25), 0.0);
         assert_eq!(x(0.75), 1.0);
     }
