@@ -8,6 +8,9 @@ use crate::geom::{Point, Rect, Vec2};
 /// screen points.
 const FIT_MARGIN: f32 = 32.0;
 
+/// Smallest zoom beside the panel after a fit, as a part of the zoom without a panel.
+const FIT_MIN_ZOOM_BESIDE: f32 = 0.5;
+
 /// Distance between the edge of the widget and a block that a key brought into
 /// view, in screen points.
 const REVEAL_MARGIN: f32 = 24.0;
@@ -22,8 +25,9 @@ pub enum Viewport {
     /// unless the [`ViewPanel`](crate::ViewPanel) covers a part of that box or of
     /// the margin around it. The diagram is then centred in the area above or
     /// below the panel, or in the area beside it, whichever gives the larger zoom.
-    /// At the same zoom, the area above or below is used. A widget without room
-    /// for the diagram in either area shows it as without a panel.
+    /// At the same zoom, the area above or below is used. The panel covers a part of
+    /// the diagram if no area has room for it at half the zoom that it has without a
+    /// panel.
     #[default]
     Fit,
     /// The user or the application chose the view.
@@ -103,7 +107,7 @@ impl View {
     /// Returns the view that shows `content` in `widget` clear of `panel`.
     ///
     /// Equals [`View::fit`] if `panel` is clear of the content and its margin, or
-    /// if no area beside `panel` has room for both.
+    /// if no area beside `panel` has room for both at [`FIT_MIN_ZOOM_BESIDE`] of its zoom.
     pub(crate) fn fit_clear_of(content: Rect, widget: egui::Rect, panel: egui::Rect) -> Self {
         // Sizes instead of positions, whose rounding errors grow with the distance
         // of the content from the origin.
@@ -126,6 +130,7 @@ impl View {
                 (room.min_elem() > -0.01).then(|| view.panned(area.center() - widget.center()))
             })
             .max_by(|a, b| a.zoom.total_cmp(&b.zoom))
+            .filter(|view| view.zoom >= FIT_MIN_ZOOM_BESIDE * whole.zoom)
             .unwrap_or(whole)
     }
 
@@ -397,6 +402,25 @@ mod tests {
         let content = content(400.0, 300.0);
         let view = View::fit_clear_of(content, small, panel);
         assert_eq!(view, View::fit(content, small.size()));
+    }
+
+    #[test]
+    fn fit_in_a_low_widget_does_not_shrink_the_content_beside_the_panel() {
+        // A row in widgets of less and less height, with the panel at the bottom.
+        let content = content(260.0, 40.0);
+        let mut zooms = vec![];
+        for height in (80_u8..=160).rev().step_by(5) {
+            let size = vec2(300.0, f32::from(height));
+            let widget = egui::Rect::from_min_size(Pos2::ZERO, size);
+            let corner = egui::Align2::LEFT_BOTTOM;
+            let panel = corner.align_size_within_rect(vec2(170.0, 30.0), widget.shrink(8.0));
+            let whole = View::fit(content, size).zoom();
+            let zoom = View::fit_clear_of(content, widget, panel).zoom();
+            assert!(zoom >= 0.5 * whole, "{height}: {zoom} {whole}");
+            zooms.push((zoom, whole));
+        }
+        // High widgets show the row above the panel, lower ones smaller beside it or behind it.
+        assert!(zooms[0].0 == zooms[0].1 && zooms.iter().any(|(zoom, whole)| zoom < whole));
     }
 
     /// Returns the canvas rectangle that `view` shows at the screen position.
