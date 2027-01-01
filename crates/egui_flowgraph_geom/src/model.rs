@@ -214,6 +214,20 @@ pub enum PortNames {
     All,
 }
 
+/// Part of a block that snaps when the user moves the block.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum SnapPart<P> {
+    /// The edges and the centre align, see [`Snapping::moved`](crate::Snapping::moved).
+    #[default]
+    Edges,
+    /// The same, with the top left corner on the grid, see
+    /// [`Block::with_corner_on_grid`].
+    EdgesOnGrid,
+    /// A port aligns, see [`Block::with_snap_port`].
+    Port(P),
+}
+
 /// Block with its ports.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block<'a, B, P, T> {
@@ -234,9 +248,8 @@ pub struct Block<'a, B, P, T> {
     /// Areas on the canvas of texts that the application draws outside the block, such
     /// as its name, see [`with_text_areas`](Block::with_text_areas).
     pub text_areas: Vec<Rect>,
-    /// Port that snaps when the user moves the block, see
-    /// [`with_snap_port`](Block::with_snap_port).
-    pub snap_port: Option<P>,
+    /// Part that snaps when the user moves the block.
+    pub snap_part: SnapPart<P>,
 }
 
 impl<'a, B, P, T> Block<'a, B, P, T> {
@@ -256,7 +269,7 @@ impl<'a, B, P, T> Block<'a, B, P, T> {
             ports: ports.into_iter().collect(),
             port_names: PortNames::default(),
             text_areas: vec![],
-            snap_port: None,
+            snap_part: SnapPart::Edges,
         }
     }
 
@@ -292,7 +305,19 @@ impl<'a, B, P, T> Block<'a, B, P, T> {
     /// Without a snap port, or with the id of a port that the block lacks, the rectangle
     /// snaps, see [`Snapping::moved`](crate::Snapping::moved).
     pub fn with_snap_port(mut self, port: P) -> Self {
-        self.snap_port = Some(port);
+        self.snap_part = SnapPart::Port(port);
+        self
+    }
+
+    /// Keeps the top left corner on the grid when the user moves the block, for example a
+    /// text whose size is no multiple of the grid.
+    ///
+    /// The block aligns with other blocks only where its corner stays on the grid, see
+    /// [`Snapping::moved_on_grid`](crate::Snapping::moved_on_grid). When several blocks
+    /// move and one of them has this, it applies to the rectangle around them, unless the
+    /// block under the pointer has a [snap port](Block::with_snap_port).
+    pub fn with_corner_on_grid(mut self) -> Self {
+        self.snap_part = SnapPart::EdgesOnGrid;
         self
     }
 

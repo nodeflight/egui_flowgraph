@@ -266,6 +266,8 @@
 //! - Dragged blocks and corners align with other blocks, and otherwise snap to
 //!   the grid. [`Flowgraph::grid`] sets the grid. A block with a
 //!   [snap port](geom::Block::with_snap_port) aligns by this port with other ports.
+//!   A block with its [corner on the grid](geom::Block::with_corner_on_grid) aligns only
+//!   where the corner stays there.
 //! - A dragged block also aligns when one of its ports gets in line with a segment of a
 //!   wire that the user routed, so the wire has no small step there.
 //! - A wire connects only as [`Diagram::can_connect`](geom::Diagram::can_connect)

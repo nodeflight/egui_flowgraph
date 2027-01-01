@@ -49,6 +49,8 @@ struct Model {
     allows_mismatch: bool,
     /// Moves the block `Flag` by its port `out`.
     snaps_flag: bool,
+    /// Keeps the corner of this block on the grid.
+    on_grid: Option<Id>,
     nodes: Vec<Node>,
     links: Vec<Link>,
 }
@@ -88,6 +90,7 @@ impl Model {
         Self {
             allows_mismatch: false,
             snaps_flag: false,
+            on_grid: None,
             nodes: vec![
                 node("A", 0.0, 0.0),
                 node("B", 200.0, 0.0),
@@ -198,6 +201,8 @@ impl Diagram for Model {
             let block = Block::new(node.id, node.id, node.rect, node.orientation, ports);
             if is_flag && self.snaps_flag {
                 block.with_snap_port("out")
+            } else if Some(node.id) == self.on_grid {
+                block.with_corner_on_grid()
             } else {
                 block
             }
@@ -606,6 +611,34 @@ fn moved_blocks_snap_unless_alt_is_held() {
     h.event(Input::ModifiersChanged(Modifiers::NONE));
     drag_by(&mut h, (43.0, 156.0), (28.0, 1.0));
     assert_eq!(h.state().events[2], moved(&["A"], 27.0, 0.0, &[]));
+}
+
+#[test]
+fn a_block_with_its_corner_on_the_grid_aligns_only_there() {
+    // The edges of `Fixed` are beside the grid of 20, and no other block is near the end.
+    let shown = |on_grid| {
+        let mut h = harness();
+        let model = &mut h.state_mut().model;
+        model.on_grid = on_grid;
+        model.nodes[3].rect = rect(200.0, 400.0, 60.0, 40.0);
+        model.nodes[4].rect = rect(400.0, 167.0, 60.0, 40.0);
+        h.run();
+        h
+    };
+    for (on_grid, y) in [(None, 167.0), (Some("A"), 160.0), (Some("B"), 167.0)] {
+        let mut h = shown(on_grid);
+        drag_by(&mut h, (30.0, 20.0), (0.0, 169.0));
+        let expected = moved(&["A"], 0.0, y, &[]);
+        assert_eq!(h.state().events, [expected], "{on_grid:?}");
+    }
+    // One such block in the selection is enough.
+    let mut h = shown(Some("B"));
+    select(&mut h, &["A", "B"], &[]);
+    drag_by(&mut h, (30.0, 20.0), (0.0, 169.0));
+    let [Event::Move { offset, .. }] = &h.state().events[..] else {
+        panic!("{:?}", h.state().events);
+    };
+    assert_eq!(*offset, geom::Vec2::new(0.0, 160.0));
 }
 
 #[test]

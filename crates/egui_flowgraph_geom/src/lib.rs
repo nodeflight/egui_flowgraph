@@ -170,7 +170,7 @@ pub use labels::{WireLabel, WireLabels, place_wire_labels};
 pub use maze::MazeRouter;
 pub use model::{
     Bends, Block, BlockOf, CanConnect, DEFAULT_MIN_SIZE, Diagram, Direction, Endpoint, EndpointOf,
-    Port, PortNames, PortRefOf, Route, Wire, WireOf, wires_between,
+    Port, PortNames, PortRefOf, Route, SnapPart, Wire, WireOf, wires_between,
 };
 pub use names::{PortName, TextAlign, TextDirection, TextPlace};
 pub use orientation::{Orientation, Side};

@@ -10,8 +10,8 @@ use egui::CursorIcon;
 
 use crate::geom::{
     Anchor, Block, Connection, Corner, Diagram, Direction, EndpointOf, Guide, Path, Point,
-    PortRefOf, Rect, Route, RouteChange, Router, Routes, Scene, Side, Snapping, Vec2, WireOf,
-    nearest_port,
+    PortRefOf, Rect, Route, RouteChange, Router, Routes, Scene, Side, SnapPart, Snapping, Vec2,
+    WireOf, nearest_port,
 };
 use crate::state::{Gesture, WireEnd};
 use crate::{Event, EventOf, Selection};
@@ -146,7 +146,11 @@ impl<'a, D: Diagram> EditContext<'a, D> {
             } else {
                 let start = self.snapped_bounds()?;
                 let others: Vec<Rect> = others.map(|block| block.rect).collect();
-                snapping.moved(start, offset, &others, &segments)
+                if self.moves_on_grid() {
+                    snapping.moved_on_grid(start, offset, &others, &segments)
+                } else {
+                    snapping.moved(start, offset, &others, &segments)
+                }
             };
             offset = offset + snap.offset;
             guides = snap.guides;
@@ -163,6 +167,15 @@ impl<'a, D: Diagram> EditContext<'a, D> {
     fn snap_port(&self, grabbed: Point) -> Option<Point> {
         let mut blocks = self.scene.blocks().iter().rev();
         snap_port(blocks.find(|block| block.rect.contains(grabbed))?)
+    }
+
+    /// Returns whether a selected block keeps its corner on the grid.
+    fn moves_on_grid(&self) -> bool {
+        let mut blocks = self.scene.blocks().iter();
+        blocks.any(|block| {
+            matches!(block.snap_part, SnapPart::EdgesOnGrid)
+                && self.selection.contains_block(&block.id)
+        })
     }
 
     /// Returns the rectangle that snaps when the grabbed block has no snap port.
@@ -377,7 +390,9 @@ fn bounds(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
 
 /// Returns the position of the snap port of a block; `None` also when the block lacks the port.
 fn snap_port<B, P: PartialEq, T>(block: &Block<'_, B, P, T>) -> Option<Point> {
-    let id = block.snap_port.as_ref()?;
+    let SnapPart::Port(id) = &block.snap_part else {
+        return None;
+    };
     let port = block.ports.iter().find(|port| port.id == *id)?;
     Some(block.anchor(port).position)
 }

@@ -89,9 +89,39 @@ impl Snapping {
         others: &[Rect],
         segments: &[SegmentLine],
     ) -> Snap {
+        self.snap_rect(Alignments::All, start, offset, others, segments)
+    }
+
+    /// Snaps a moved rectangle whose top left corner stays on the grid, such as a block
+    /// with its [corner on the grid](crate::Block::with_corner_on_grid).
+    ///
+    /// The arguments and the alignments are those of [`moved`](Snapping::moved), without
+    /// the alignments that leave the corner beside a grid line. The start is a target only
+    /// as a whole, if it is nearer than the others on both axes. A rectangle off the grid
+    /// that moves along one axis thus gets on the grid on the other axis too. Without a
+    /// grid, all alignments count.
+    pub fn moved_on_grid(
+        &self,
+        start: Rect,
+        offset: Vec2,
+        others: &[Rect],
+        segments: &[SegmentLine],
+    ) -> Snap {
+        self.snap_rect(Alignments::OnGrid, start, offset, others, segments)
+    }
+
+    fn snap_rect(
+        &self,
+        alignments: Alignments,
+        start: Rect,
+        offset: Vec2,
+        others: &[Rect],
+        segments: &[SegmentLine],
+    ) -> Snap {
         let rect = start.translated(offset);
         let (min, center, max) = (rect.min(), rect.center(), rect.max());
         self.snap(
+            alignments,
             [&[min.x, center.x, max.x], &[min.y, center.y, max.y]],
             offset,
             others,
@@ -132,16 +162,12 @@ impl Snapping {
         let targets = |axis: Axis| {
             let targets = others.iter().map(move |other| axis.of(other.min()));
             let segments = deltas(segments, axis, offset);
-            self.target(&[axis.of(point)], targets, segments)
+            self.target(Alignments::All, &[axis.of(point)], targets, segments)
         };
         let snaps = [targets(Axis::X), targets(Axis::Y)];
-        let to_start = offset * -1.0;
+        let snaps = or_start(snaps, offset);
         let [x, y] = &snaps;
-        let correction = if to_start.x.abs() <= x.limit && to_start.y.abs() <= y.limit {
-            to_start
-        } else {
-            Vec2::new(x.delta, y.delta)
-        };
+        let correction = Vec2::new(x.delta, y.delta);
         let snapped = point + correction;
         let lines = [&[snapped.x][..], &[snapped.y]];
         let rect = Rect::from_corners(snapped, snapped);
@@ -162,7 +188,8 @@ impl Snapping {
     pub fn resized(&self, start: Rect, corner: Corner, offset: Vec2, others: &[Rect]) -> Snap {
         let dragged = start.corner(corner) + offset;
         let fixed = start.corner(corner.opposite());
-        self.snap([&[dragged.x], &[dragged.y]], offset, others, &[], |snap| {
+        let lines = [&[dragged.x][..], &[dragged.y]];
+        self.snap(Alignments::All, lines, offset, others, &[], |snap| {
             Rect::from_corners(fixed, dragged + snap)
         })
     }
@@ -174,7 +201,9 @@ impl Snapping {
     /// [`moved`](Snapping::moved) with `others` as the alignments.
     pub fn line(&self, start: f32, offset: f32, others: &[f32]) -> f32 {
         let others = others.iter().copied();
-        let snap = self.snap_axis(&[start + offset], offset, others, std::iter::empty());
+        let none = std::iter::empty();
+        let snap = self.target(Alignments::All, &[start + offset], others, none);
+        let snap = snap.or_start(offset);
         if snap.delta.is_finite() {
             snap.delta
         } else {
@@ -186,6 +215,7 @@ impl Snapping {
     /// to the grid. `apply` returns the rectangle with a correction.
     fn snap(
         &self,
+        alignments: Alignments,
         lines: [&[f32]; 2],
         offset: Vec2,
         others: &[Rect],
@@ -196,11 +226,18 @@ impl Snapping {
             return Snap::default();
         }
         let others: Vec<Rect> = others.iter().copied().filter(Rect::is_finite).collect();
-        let snaps = [(Axis::X, offset.x), (Axis::Y, offset.y)].map(|(axis, along)| {
+        let snaps = [Axis::X, Axis::Y].map(|axis| {
             let targets = others.iter().flat_map(|other| axis.lines(other));
             let segments = deltas(segments, axis, offset);
-            self.snap_axis(lines[axis as usize], along, targets, segments)
+            self.target(alignments, lines[axis as usize], targets, segments)
         });
+        let snaps = match alignments {
+            Alignments::All => {
+                let [x, y] = snaps;
+                [x.or_start(offset.x), y.or_start(offset.y)]
+            }
+            Alignments::OnGrid => or_start(snaps, offset),
+        };
         let [x, y] = &snaps;
         let correction = Vec2::new(x.delta, y.delta);
 
@@ -217,35 +254,24 @@ impl Snapping {
         }
     }
 
-    fn snap_axis(
-        &self,
-        lines: &[f32],
-        offset: f32,
-        targets: impl Iterator<Item = f32>,
-        segments: impl Iterator<Item = f32>,
-    ) -> AxisSnap {
-        let target = self.target(lines, targets, segments);
-        // On a tie, the start wins, so that the drag changes nothing.
-        if offset.abs() <= target.limit {
-            AxisSnap {
-                delta: -offset,
-                ..target
-            }
-        } else {
-            target
-        }
-    }
-
     /// Snaps to an alignment or the grid, regardless of the start. `segments` are the
     /// movements that put a port in line with a wire segment.
     fn target(
         &self,
+        alignments: Alignments,
         lines: &[f32],
         targets: impl Iterator<Item = f32>,
         segments: impl Iterator<Item = f32>,
     ) -> AxisSnap {
         let targets = targets.flat_map(|target| lines.iter().map(move |line| target - line));
-        let aligned = nearest(targets.chain(segments), self.threshold);
+        let movements = targets.chain(segments);
+        let aligned = match alignments {
+            Alignments::All => nearest(movements, self.threshold),
+            Alignments::OnGrid => {
+                let on_grid = movements.filter(|delta| self.is_on_grid(lines[0] + delta));
+                nearest(on_grid, self.threshold)
+            }
+        };
         let target = aligned.or_else(|| self.grid_offset(lines[0]));
         AxisSnap {
             delta: target.unwrap_or(0.0),
@@ -261,6 +287,20 @@ impl Snapping {
         // The division overflows for a very small grid.
         offset.is_finite().then_some(offset)
     }
+
+    /// Returns whether a position is on a grid line; `true` without a grid.
+    fn is_on_grid(&self, position: f32) -> bool {
+        let offset = self.grid_offset(position);
+        offset.is_none_or(|offset| is_same(offset, 0.0, position))
+    }
+}
+
+/// Alignments that a moved rectangle can take.
+#[derive(Debug, Clone, Copy)]
+enum Alignments {
+    All,
+    /// Those that leave the first line on the grid.
+    OnGrid,
 }
 
 /// Correction on one axis.
@@ -270,6 +310,38 @@ struct AxisSnap {
     limit: f32,
     /// An alignment with another rectangle is within the threshold.
     near_others: bool,
+}
+
+impl AxisSnap {
+    /// Returns whether the start is as near as the target. On a tie, the start wins, so
+    /// that the drag changes nothing.
+    fn is_at_start(&self, offset: f32) -> bool {
+        offset.abs() <= self.limit
+    }
+
+    fn at_start(self, offset: f32) -> Self {
+        Self {
+            delta: -offset,
+            ..self
+        }
+    }
+
+    fn or_start(self, offset: f32) -> Self {
+        if self.is_at_start(offset) {
+            self.at_start(offset)
+        } else {
+            self
+        }
+    }
+}
+
+/// Goes back to the start only when it is near on both axes.
+fn or_start([x, y]: [AxisSnap; 2], offset: Vec2) -> [AxisSnap; 2] {
+    if x.is_at_start(offset.x) && y.is_at_start(offset.y) {
+        [x.at_start(offset.x), y.at_start(offset.y)]
+    } else {
+        [x, y]
+    }
 }
 
 /// Returns the guides at `lines`, the positions per axis of the snapped `rect` that may
@@ -412,6 +484,50 @@ mod tests {
 
     fn at(x: f32, y: f32) -> Point {
         Point::new(x, y)
+    }
+
+    #[test]
+    fn a_corner_on_the_grid_aligns_only_where_it_stays_there() {
+        let on_grid = |rect: Rect, others: &[Rect]| {
+            let offset = Vec2::new(1000.0, 1000.0);
+            GRID.moved_on_grid(rect.translated(offset * -1.0), offset, others, &[])
+        };
+        // The neighbour is beside the grid on both axes.
+        let beside = [rect(203.0, 7.0, 40.0, 40.0)];
+        let note = rect(202.0, 104.0, 47.0, 23.0);
+        assert_eq!(moved(&GRID, note, &beside).offset.x, 1.0);
+        let snap = on_grid(note, &beside);
+        assert_eq!(snap.offset, Vec2::new(-2.0, -4.0));
+        assert!(snap.guides.is_empty());
+
+        // The right edges of the two are in line with the corner at 196, beside the grid.
+        let above = [rect(203.0, 0.0, 40.0, 40.0), rect(200.0, 50.0, 60.0, 20.0)];
+        let note = rect(197.0, 104.0, 47.0, 23.0);
+        assert_eq!(moved(&GRID, note, &above[..1]).offset.x, -1.0);
+        // The left edge of the second one is on the grid, and has a guide.
+        let snap = on_grid(note, &above);
+        assert_eq!(snap.offset, Vec2::new(3.0, -4.0));
+        assert_eq!(snap.guides, [guide((200.0, 50.0), (200.0, 123.0))]);
+
+        // Without a grid, every alignment counts.
+        let free = FREE.moved_on_grid(note, Vec2::new(50.0, 50.0), &[], &[]);
+        assert_eq!(free, Snap::default());
+        let offset = Vec2::new(1000.0, 1000.0);
+        let start = note.translated(offset * -1.0);
+        let free = FREE.moved_on_grid(start, offset, &above[..1], &[]);
+        assert_eq!(free, FREE.moved(start, offset, &above[..1], &[]));
+    }
+
+    #[test]
+    fn a_corner_beside_the_grid_gets_on_it_or_stays_as_a_whole() {
+        let start = rect(3.0, 4.0, 47.0, 23.0);
+        let end = |x, y| {
+            let offset = Vec2::new(x, y);
+            let snap = GRID.moved_on_grid(start, offset, &[], &[]);
+            start.translated(offset + snap.offset).min()
+        };
+        assert_eq!(end(30.0, 0.0), at(30.0, 0.0));
+        assert_eq!(end(1.0, 1.0), start.min());
     }
 
     #[test]
